@@ -27,6 +27,13 @@ const RAD = Math.PI / 180;
 const LAT_TOP = 84;
 const LAT_BOTTOM = -58;
 const TAP_SLOP = 6;
+// Islands and microstates (marked by build-data) smaller than this on screen
+// (CSS px) get a dot so they can be seen and clicked. The dot hides again once zooming in makes the shape big enough.
+const DOT_BELOW = 10;
+const DOT_R = 5;
+// Clicks and hovers this close to a dot's center pick it. Touch gets more room.
+const DOT_HIT = 14;
+const DOT_HIT_TOUCH = 22;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
@@ -69,6 +76,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     name: fullName(g.properties.name),
     bounds: g.properties.bounds,
     focus: g.properties.focus,
+    size: g.properties.size,
+    dot: !!g.properties.dot,
     flatPath: null, // Path2D, built on first highlight
   }));
 
@@ -227,6 +236,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     ctx.lineWidth = BORDER;
     ctx.lineJoin = 'round';
     ctx.stroke();
+
+    drawDots(visibleDots());
   }
 
   function renderFlat() {
@@ -273,6 +284,68 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       ctx.lineJoin = 'round';
       ctx.stroke(borders);
     }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawDots(visibleDots());
+  }
+
+  // ---------- dots for tiny shapes ----------
+
+  // Screen positions of every shape currently too small to see, as
+  // [country, x, y]. On the flat map a dot is listed once per world copy.
+  function visibleDots() {
+    const out = [];
+    const proj = projection();
+    if (mode === 'globe') {
+      const pxPerDeg = proj.scale() * RAD;
+      const center = [-globe.rot[0], -globe.rot[1]];
+      for (const c of countries) {
+        if (!c.dot || c.size * pxPerDeg >= DOT_BELOW) continue;
+        if (geoDistance(c.focus, center) > Math.PI / 2 - 0.01) continue;
+        const [x, y] = proj(c.focus);
+        out.push([c, x, y]);
+      }
+      return out;
+    }
+    const W = worldWidth();
+    if (!(W > 0)) return out;
+    const basePx = proj.scale() * RAD;
+    for (const c of countries) {
+      if (!c.dot) continue;
+      // Mercator stretches shapes by 1 / cos(latitude).
+      if ((c.size * basePx) / Math.cos(c.focus[1] * RAD) >= DOT_BELOW) continue;
+      let [x, y] = proj(c.focus);
+      if (y < -DOT_HIT || y > h + DOT_HIT) continue;
+      x -= Math.ceil((x + DOT_HIT) / W) * W;
+      for (x += W; x < w + DOT_HIT; x += W) out.push([c, x, y]);
+    }
+    return out;
+  }
+
+  function drawDots(dots) {
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = BG;
+    for (const [c, x, y] of dots) {
+      const lit = c === selected ? colors.selected : c === hover ? colors.hover : null;
+      ctx.beginPath();
+      ctx.arc(x, y, lit ? DOT_R + 1 : DOT_R, 0, 2 * Math.PI);
+      ctx.fillStyle = lit ?? colors.accent;
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  function dotAt(x, y, radius) {
+    let best = null;
+    let bestD = radius;
+    for (const [c, dx, dy] of visibleDots()) {
+      const d = Math.hypot(x - dx, y - dy);
+      if (d <= bestD) {
+        best = c;
+        bestD = d;
+      }
+    }
+    return best;
   }
 
   function highlights() {
@@ -413,7 +486,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
   // ---------- hit testing ----------
 
-  function hitTest(x, y) {
+  function hitTest(x, y, touch = false) {
+    // Dots sit on top of everything, so they win over the shape underneath.
+    const dot = dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
+    if (dot) return dot;
     const proj = projection();
     if (mode === 'globe' && Math.hypot(x - w / 2, y - h / 2) > proj.scale()) return null;
     let p = proj.invert([x, y]);
@@ -544,7 +620,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
     if (!g.moved && e.type === 'pointerup' && e.timeStamp - g.t0 < 600) {
       const [x, y] = local(e);
-      const hit = hitTest(x, y);
+      const hit = hitTest(x, y, e.pointerType !== 'mouse');
       if (hit) select(hit);
       else if (selected) select(null);
       return;

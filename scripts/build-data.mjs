@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { geoArea, geoBounds, geoCentroid } from 'd3-geo';
-import { feature, mergeArcs, meshArcs, quantize } from 'topojson-client';
+import { feature, mergeArcs, meshArcs, neighbors, quantize } from 'topojson-client';
 import { topology } from 'topojson-server';
 import { presimplify, quantile, simplify, sphericalTriangleArea } from 'topojson-simplify';
 
@@ -223,7 +223,12 @@ for (const owner of new Set(Object.values(TERRITORIES))) {
 const r2 = (v) => Math.round(v * 100) / 100;
 const down = (v) => Math.floor(v * 100) / 100;
 const up = (v) => Math.ceil(v * 100) / 100;
-for (const g of [...countries, ...disputed, ...territories, ...other]) {
+// Island countries (no land border with anything) and microstates get a dot in the app
+// when they're too small to see.
+const shown = [...countries, ...disputed, ...territories, ...other];
+const bordered = neighbors(shown);
+const MICROSTATE = 0.2; // degrees across; Andorra is the largest at 0.18
+for (const [i, g] of shown.entries()) {
   const f = feature(out, g);
   const [[w, s], [e, n]] = geoBounds(f);
   const owner = TERRITORIES[nameOf(g)];
@@ -233,7 +238,12 @@ for (const g of [...countries, ...disputed, ...territories, ...other]) {
     // Rounded outward so the bounds still contain the whole country.
     bounds: [[down(w), down(s)], [up(e), up(n)]],
     focus: focusPoint(f).map(r2),
+    // Side of a square with the same area, in degrees. The app draws a dot for
+    // shapes that would be only a few pixels across at the current zoom.
+    size: Math.round((Math.sqrt(geoArea(f)) / (Math.PI / 180)) * 1000) / 1000,
   };
+  // Only the 196 countries get dots, not territories or disputed areas.
+  if (countries.includes(g)) g.properties.dot = bordered[i].length === 0 || g.properties.size < MICROSTATE;
 }
 
 // Land and borders cover everything, counted or not. Western Sahara's two
