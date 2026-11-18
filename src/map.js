@@ -32,8 +32,8 @@ const TAP_SLOP = 6;
 const DOT_BELOW = 10;
 const DOT_R = 5;
 // Clicks and hovers this close to a dot's center pick it. Touch gets more room.
-const DOT_HIT = 14;
-const DOT_HIT_TOUCH = 22;
+const DOT_HIT = 20;
+const DOT_HIT_TOUCH = 28;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
