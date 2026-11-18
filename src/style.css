@@ -94,6 +94,11 @@ button:focus-visible, input:focus-visible {
 }
 .link:hover, .link[aria-expanded="true"] { color: var(--fg); }
 
+.actions {
+  display: flex;
+  gap: 18px;
+}
+
 /* selected country */
 
 .selected {
@@ -227,6 +232,125 @@ button:focus-visible, input:focus-visible {
   color: var(--fg);
 }
 
+/* countries */
+
+.countries {
+  width: 320px;
+  max-height: calc(100dvh - max(14px, env(safe-area-inset-top)) - 44px - 96px);
+  padding-bottom: 6px;
+}
+.countries:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+}
+
+.count {
+  font: 12px var(--mono);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.countries input[type="search"] {
+  width: 100%;
+  height: 34px;
+  margin: 4px 0 10px;
+  padding: 0 10px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline-offset: 1px;
+}
+.countries input::placeholder { color: var(--muted); }
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chips.sub {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.chips[hidden] { display: none; }
+
+.chip {
+  display: inline-flex;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.chip span {
+  font: 11px var(--mono);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+.chip:hover { color: var(--fg); }
+.chip[aria-pressed="true"] {
+  color: var(--bg);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* Disputed areas echo the map's dashed hatching. */
+.chip.disputed {
+  border-style: dashed;
+}
+.chip.disputed[aria-pressed="true"] {
+  background:
+    repeating-linear-gradient(-45deg, rgb(16 18 17 / 0.45) 0 1.5px, transparent 1.5px 6px),
+    var(--accent);
+}
+.country-list button.disputed span {
+  font-style: italic;
+}
+
+.country-list {
+  list-style: none;
+  margin: 10px -16px 0;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1;
+}
+.country-list li:first-child { margin-top: 6px; }
+.country-list button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  text-align: left;
+  border-radius: 4px;
+}
+.country-list button span {
+  flex: none;
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+.country-list button:hover { background: var(--bg); }
+.country-list button[aria-current="true"] {
+  color: var(--accent);
+  background: var(--bg);
+}
+
+.empty {
+  margin: 14px 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .scrim { display: none; }
 
 /* phones */
@@ -258,6 +382,14 @@ button:focus-visible, input:focus-visible {
     animation: sheet 180ms ease-out;
   }
   .swatches { gap: 14px; }
+  .countries {
+    max-height: 78dvh;
+    padding-bottom: 0;
+  }
+  .country-list { padding-bottom: max(var(--pad), env(safe-area-inset-bottom)); }
+  .country-list button { min-height: 44px; }
+  .chip { height: 32px; }
+  .actions { gap: 14px; }
   .custom input { width: 34px; height: 34px; }
 }
 

@@ -8,6 +8,8 @@
 // the rim and runs of them are drawn as rim arcs, which gives correct horizon
 // clipping for fills.
 
+import { hatchAreas } from './hatch.js';
+
 const RAD = Math.PI / 180;
 const TAU = 2 * Math.PI;
 
@@ -52,7 +54,9 @@ function graticuleLines(step = 10, res = 5) {
 export function createGlobeRenderer(topo) {
   const topoArcs = decodeArcs(topo);
   const extra = graticuleLines();
-  const all = topoArcs.concat(extra);
+  const hatchSets = hatchAreas(topo.objects.disputed.geometries.map((g) => g.properties.bounds));
+  const hatchLines = hatchSets.flatMap((a) => a.lines);
+  const all = topoArcs.concat(extra, hatchLines);
 
   let n = 0;
   for (const a of all) n += a.length;
@@ -107,15 +111,23 @@ export function createGlobeRenderer(topo) {
     return [];
   };
 
-  const geoms = topo.objects.countries.geometries;
+  // Hoverable shapes: countries first, then disputed areas, matching the
+  // indices map.js assigns.
+  const disputedGeoms = topo.objects.disputed.geometries;
+  const geoms = topo.objects.countries.geometries.concat(disputedGeoms);
   // Merged land and the shared-border mesh are precomputed by build-data.
   const land = polygonsOf(topo.objects.land);
   const borders = topo.objects.borders.arcs.map(sequence);
   const countries = geoms.map(polygonsOf);
-  const graticule = extra.map((_, k) => {
-    const i = topoArcs.length + k;
-    return Int32Array.from({ length: len[i] }, (_, m) => start[i] + m);
-  });
+  const disputed = disputedGeoms.flatMap(polygonsOf);
+  const rawLine = (i) => Int32Array.from({ length: len[i] }, (_, m) => start[i] + m);
+  const graticule = extra.map((_, k) => rawLine(topoArcs.length + k));
+  // Per disputed area: its stripe width (degrees) and stripe vertex indices.
+  let nextHatch = topoArcs.length + extra.length;
+  const hatch = hatchSets.map(({ width, lines }) => ({
+    width,
+    lines: lines.map(() => rawLine(nextHatch++)),
+  }));
 
   // ---------- per-frame state ----------
 
@@ -291,6 +303,18 @@ export function createGlobeRenderer(topo) {
     },
     fillCountry(ctx, index) {
       for (const poly of countries[index]) polygon(ctx, poly);
+    },
+    fillDisputed(ctx) {
+      for (const poly of disputed) polygon(ctx, poly);
+    },
+    // Calls stroke(width) after building each area's stripes, so every area
+    // gets its own stripe width.
+    strokeHatch(ctx, stroke) {
+      for (const area of hatch) {
+        ctx.beginPath();
+        for (const l of area.lines) line(ctx, l);
+        stroke(area.width);
+      }
     },
     strokeBorders(ctx) {
       for (const l of borders) line(ctx, l);

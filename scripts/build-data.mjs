@@ -4,17 +4,115 @@
 //
 //   npm run data            (default keeps half the points)
 //   npm run data -- 0.4     (keep more detail)
+//
+// Output objects:
+//   countries  the 196 countries the app counts (hoverable)
+//   disputed   disputed areas, hoverable and drawn hatched
+//   land, landFlat, borders  merged fill and border mesh over everything,
+//              including territories that are drawn but not hoverable
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { geoArea, geoBounds, geoCentroid } from 'd3-geo';
 import { feature, mergeArcs, meshArcs, quantize } from 'topojson-client';
+import { topology } from 'topojson-server';
 import { presimplify, quantile, simplify, sphericalTriangleArea } from 'topojson-simplify';
 
 const require = createRequire(import.meta.url);
 const keep = Number(process.argv[2] ?? 0.5);
-const src = JSON.parse(readFileSync(require.resolve('world-atlas/countries-50m.json'), 'utf8'));
+const load = (file) => JSON.parse(readFileSync(require.resolve(`world-atlas/${file}`), 'utf8'));
 
+// ---------- what is what ----------
+
+// Sovereign states (UN members and Vatican) plus Taiwan and Kosovo are
+// countries. These are disputed areas instead: hoverable, but hatched and
+// listed separately.
+const DISPUTED = new Set(['W. Sahara', 'N. Cyprus', 'Somaliland', 'Siachen Glacier', 'Palestine']);
+
+// Drawn as land and bordered, but not hoverable: dependencies, territories
+// and Antarctica.
+const NOT_COUNTRIES = new Set([
+  'American Samoa', 'Anguilla', 'Antarctica', 'Aruba', 'Ashmore and Cartier Is.',
+  'Bermuda', 'Br. Indian Ocean Ter.', 'British Virgin Is.', 'Cayman Is.', 'Cook Is.',
+  'Curaçao', 'Faeroe Is.', 'Falkland Is.', 'Fr. Polynesia', 'Fr. S. Antarctic Lands',
+  'Greenland', 'Guam', 'Guernsey', 'Heard I. and McDonald Is.', 'Hong Kong',
+  'Indian Ocean Ter.', 'Isle of Man', 'Jersey', 'Macao', 'Montserrat', 'N. Mariana Is.',
+  'New Caledonia', 'Niue', 'Norfolk Island', 'Pitcairn Is.', 'Puerto Rico',
+  'S. Geo. and the Is.', 'Saint Helena', 'Sint Maarten', 'St-Barthélemy', 'St-Martin',
+  'St. Pierre and Miquelon', 'Turks and Caicos Is.', 'U.S. Virgin Is.',
+  'Wallis and Futuna Is.', 'Åland',
+]);
+
+// ---------- source shapes ----------
+
+const src50 = load('countries-50m.json');
+const features = feature(src50, src50.objects.countries).features.map((f) => ({
+  type: 'Feature',
+  properties: { name: f.properties.name },
+  geometry: f.geometry,
+}));
+const byName = (n) => {
+  const f = features.find((x) => x.properties.name === n);
+  if (!f) throw new Error(`unknown feature: ${n}`);
+  return f;
+};
+for (const n of [...DISPUTED, ...NOT_COUNTRIES]) byName(n);
+
+// Tuvalu is missing from the 1:50m set; borrow its atolls from 1:10m.
+{
+  const src10 = load('countries-10m.json');
+  const g = src10.objects.countries.geometries.find((x) => x.properties.name === 'Tuvalu');
+  features.push({ type: 'Feature', properties: { name: 'Tuvalu' }, geometry: feature(src10, g).geometry });
+}
+
+// Natural Earth draws Western Sahara along the line of control: the part
+// Morocco administers is inside Morocco and "W. Sahara" is only the eastern
+// strip. The whole territory is disputed, so cut Morocco at the territory's
+// northern border (27°40′N) and give the southern part to Western Sahara.
+const WS_NORTH = 27 + 40 / 60;
+{
+  const morocco = byName('Morocco');
+  const north = clipPolygons(morocco.geometry, (p) => p[1] >= WS_NORTH);
+  const south = clipPolygons(morocco.geometry, (p) => p[1] < WS_NORTH);
+  morocco.geometry = north;
+  features.push({ type: 'Feature', properties: { name: 'W. Sahara', part: true }, geometry: south });
+}
+
+// Clips every ring of a (Multi)Polygon to the half-plane where `inside` holds
+// (Sutherland–Hodgman against a parallel). Both halves compute the same
+// crossing points, so the new edge becomes one shared arc in the topology.
+function clipPolygons(geom, inside) {
+  const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+  const cross = (a, b) => {
+    const t = (WS_NORTH - a[1]) / (b[1] - a[1]);
+    return [a[0] + t * (b[0] - a[0]), WS_NORTH];
+  };
+  const out = [];
+  for (const poly of polys) {
+    const rings = [];
+    for (const ring of poly) {
+      const r = [];
+      for (let i = 0; i < ring.length - 1; i++) {
+        const a = ring[i];
+        const b = ring[i + 1];
+        if (inside(a)) {
+          r.push(a);
+          if (!inside(b)) r.push(cross(a, b));
+        } else if (inside(b)) {
+          r.push(cross(a, b));
+        }
+      }
+      if (r.length >= 3) rings.push([...r, r[0]]);
+    }
+    // Drop polygons whose outer ring fell entirely on the other side.
+    if (rings.length && poly[0].some(inside)) out.push(rings);
+  }
+  return { type: 'MultiPolygon', coordinates: out };
+}
+
+// ---------- topology + simplification ----------
+
+const src = topology({ countries: { type: 'FeatureCollection', features } });
 const before = src.arcs.reduce((n, a) => n + a.length, 0);
 const pre = presimplify(src, sphericalTriangleArea);
 // quantile() sorts weights descending, so this keeps the top `keep` fraction.
@@ -40,29 +138,51 @@ out.arcs = out.arcs.map((arc) => {
 
 // Keep only what the app uses; quantize + delta-encode for a small file.
 delete out.transform;
-delete out.objects.land;
 out = quantize(out, 1e5);
 
+// ---------- grouping ----------
+
+const all = out.objects.countries.geometries;
+const nameOf = (g) => g.properties.name;
+const isAntarctica = (g) => nameOf(g) === 'Antarctica';
+
+// Pieces sharing a name (Western Sahara's two halves) become one shape.
+function group(names) {
+  return names.map((n) => {
+    const parts = all.filter((g) => nameOf(g) === n);
+    return parts.length === 1 ? parts[0] : { ...mergeArcs(out, parts), properties: { name: n } };
+  });
+}
+const unique = (gs) => [...new Set(gs.map(nameOf))];
+const countries = group(unique(all.filter((g) => !DISPUTED.has(nameOf(g)) && !NOT_COUNTRIES.has(nameOf(g)))));
+const disputed = group([...DISPUTED]);
+if (countries.length !== 196) throw new Error(`expected 196 countries, got ${countries.length}`);
+
 // Precompute everything the app would otherwise derive at startup.
-const geoms = out.objects.countries.geometries;
-const isAntarctica = (g) => g.properties.name === 'Antarctica';
 const r2 = (v) => Math.round(v * 100) / 100;
 const down = (v) => Math.floor(v * 100) / 100;
 const up = (v) => Math.ceil(v * 100) / 100;
-
-for (const g of geoms) {
+for (const g of [...countries, ...disputed]) {
   const f = feature(out, g);
   const [[w, s], [e, n]] = geoBounds(f);
   g.properties = {
-    name: g.properties.name,
+    name: nameOf(g),
     // Rounded outward so the bounds still contain the whole country.
     bounds: [[down(w), down(s)], [up(e), up(n)]],
     focus: focusPoint(f).map(r2),
   };
 }
-out.objects.land = mergeArcs(out, geoms);
-out.objects.landFlat = mergeArcs(out, geoms.filter((g) => !isAntarctica(g)));
-out.objects.borders = meshArcs(out, out.objects.countries, (a, b) => a !== b);
+
+// Land and borders cover everything, counted or not. Western Sahara's two
+// halves are compared by name, so no border is drawn between them.
+const everything = { type: 'GeometryCollection', geometries: all };
+out.objects = {
+  countries: { type: 'GeometryCollection', geometries: countries },
+  disputed: { type: 'GeometryCollection', geometries: disputed },
+  land: mergeArcs(out, all),
+  landFlat: mergeArcs(out, all.filter((g) => !isAntarctica(g))),
+  borders: meshArcs(out, everything, (a, b) => a !== b && nameOf(a) !== nameOf(b)),
+};
 
 // Centroid of the largest polygon, so France centers on France rather than
 // somewhere in the Atlantic between Paris and French Guiana.
@@ -84,4 +204,4 @@ function focusPoint(f) {
 
 const after = out.arcs.reduce((n, a) => n + a.length, 0);
 writeFileSync(new URL('../src/data/world.json', import.meta.url), JSON.stringify(out));
-console.log(`points ${before} -> ${after}`);
+console.log(`points ${before} -> ${after}, ${countries.length} countries, ${disputed.length} disputed`);

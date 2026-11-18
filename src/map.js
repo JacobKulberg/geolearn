@@ -10,6 +10,7 @@ import { mix, rgba } from './color.js';
 import { fullName } from './names.js';
 import { createGlobeRenderer } from './globe.js';
 import { createFlatPaths } from './flat.js';
+import { hatchAreas } from './hatch.js';
 
 export const BG = '#101211';
 
@@ -46,8 +47,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   const ctx = canvas.getContext('2d');
   // Bounds and focus points are precomputed by build-data; GeoJSON features
   // are only decoded for countries that actually get hit-tested.
-  const countries = topo.objects.countries.geometries.map((g, index) => ({
+  // Countries first, then disputed areas; globe.js uses the same order.
+  const shapes = [
+    ...topo.objects.countries.geometries.map((g) => [g, false]),
+    ...topo.objects.disputed.geometries.map((g) => [g, true]),
+  ];
+  const countries = shapes.map(([g, disputed], index) => ({
     geom: g,
+    disputed,
     _f: null,
     get f() {
       return (this._f ??= feature(topo, this.geom));
@@ -56,7 +63,6 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     name: fullName(g.properties.name),
     bounds: g.properties.bounds,
     focus: g.properties.focus,
-    flat: g.properties.name !== 'Antarctica',
     flatPath: null, // Path2D, built on first highlight
   }));
 
@@ -78,6 +84,13 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     (flatShapes ??= {
       land: getFlatPaths().polygons(topo.objects.landFlat),
       borders: getFlatPaths().lines(topo.objects.borders),
+      disputed: topo.objects.disputed.geometries.reduce((path, g) => {
+        path.addPath(getFlatPaths().polygons(g));
+        return path;
+      }, new Path2D()),
+      hatch: hatchAreas(topo.objects.disputed.geometries.map((g) => g.properties.bounds)).map(
+        ({ width, lines }) => ({ width, path: getFlatPaths().rawLines(lines) }),
+      ),
     });
   const flatPathFor = (c) => (c.flatPath ??= getFlatPaths().polygons(c.geom));
 
@@ -188,6 +201,20 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       ctx.fill();
     }
 
+    // Hatch disputed areas: geographic stripes clipped to their shapes, with
+    // widths in degrees so the stripes scale with the globe.
+    ctx.save();
+    ctx.beginPath();
+    globeRenderer.fillDisputed(ctx);
+    ctx.clip();
+    ctx.strokeStyle = colors.hatch;
+    ctx.lineCap = 'butt';
+    globeRenderer.strokeHatch(ctx, (width) => {
+      ctx.lineWidth = r * width * RAD;
+      ctx.stroke();
+    });
+    ctx.restore();
+
     ctx.beginPath();
     globeRenderer.strokeBorders(ctx);
     ctx.strokeStyle = BG;
@@ -203,7 +230,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     // tiling loops below spin forever.
     if (!(W > 0)) return;
     const lit = highlights();
-    const { land, borders } = flatGeometry();
+    const { land, borders, disputed, hatch } = flatGeometry();
 
     // Draw one copy of the world per period that intersects the viewport.
     // Shapes crossing the antimeridian spill up to ~20° past a copy's edge, so
@@ -223,6 +250,18 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
         ctx.fill(flatPathFor(c));
       }
 
+      // Same hatching as the globe; user space here is the projected map, so
+      // the width is in map units and scales with zoom.
+      ctx.save();
+      ctx.clip(disputed);
+      ctx.strokeStyle = colors.hatch;
+      ctx.lineCap = 'butt';
+      for (const area of hatch) {
+        ctx.lineWidth = area.width * RAD * UNIT;
+        ctx.stroke(area.path);
+      }
+      ctx.restore();
+
       ctx.strokeStyle = BG;
       ctx.lineWidth = BORDER / s;
       ctx.lineJoin = 'round';
@@ -232,8 +271,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
   function highlights() {
     const out = [];
-    if (hover && hover !== selected && (mode === 'globe' || hover.flat)) out.push([hover, colors.hover]);
-    if (selected && (mode === 'globe' || selected.flat)) out.push([selected, colors.selected]);
+    if (hover && hover !== selected) out.push([hover, colors.hover]);
+    if (selected) out.push([selected, colors.selected]);
     return out;
   }
 
@@ -375,7 +414,6 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     if (!p || !Number.isFinite(p[0])) return null;
     p = [wrapLon(p[0]), p[1]];
     for (const c of countries) {
-      if (mode === 'flat' && !c.flat) continue;
       if (inBounds(c.bounds, p) && geoContains(c.f, p)) return c;
     }
     return null;
@@ -391,7 +429,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
   function select(c, { focus = true } = {}) {
     selected = c;
-    onSelect?.(c?.name ?? null);
+    onSelect?.(c?.name ?? null, !!c?.disputed);
     if (c && focus) flyTo(c.focus);
     invalidate();
   }
@@ -566,6 +604,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       selected: mix(hex, '#ffffff', 0.72),
       faint: rgba(hex, 0.07),
       edge: rgba(hex, 0.22),
+      hatch: mix(hex, BG, 0.55),
     };
     invalidate();
   }
@@ -599,5 +638,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     setAccent,
     setMode,
     clearSelection: () => select(null),
+    list: () => countries.map(({ name, disputed }) => ({ name, disputed })),
+    selectByName(name) {
+      const c = countries.find((x) => x.name === name);
+      if (c) select(c);
+    },
   };
 }

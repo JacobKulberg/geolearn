@@ -82,5 +82,15 @@ export function createFlatPaths(topo, unit) {
     return path;
   }
 
-  return { polygons, lines };
+  // Polylines given directly in [lon, lat] (hatch stripes).
+  function rawLines(list) {
+    const path = new Path2D();
+    const yOf = (lat) => -Math.log(Math.tan(Math.PI / 4 + (Math.max(-MAX_LAT, Math.min(MAX_LAT, lat)) * RAD) / 2)) * unit;
+    for (const l of list) {
+      l.forEach(([lon, lat], i) => (i ? path.lineTo(lon * k, yOf(lat)) : path.moveTo(lon * k, yOf(lat))));
+    }
+    return path;
+  }
+
+  return { polygons, lines, rawLines };
 }

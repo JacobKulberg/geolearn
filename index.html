@@ -13,7 +13,10 @@
 
     <header class="bar top">
       <span class="wordmark">geolearn</span>
-      <button class="link" id="settings-btn" aria-expanded="false" aria-controls="settings">settings</button>
+      <nav class="actions">
+        <button class="link" id="countries-btn" aria-expanded="false" aria-controls="countries">countries</button>
+        <button class="link" id="settings-btn" aria-expanded="false" aria-controls="settings">settings</button>
+      </nav>
     </header>
 
     <div class="scrim" id="scrim" hidden></div>
@@ -28,6 +31,18 @@
         <span>Custom</span>
         <code id="custom-hex"></code>
       </label>
+    </section>
+
+    <section id="countries" class="panel countries" hidden aria-label="Countries">
+      <div class="panel-head">
+        <span class="label">Countries</span>
+        <span class="count" id="country-count" aria-live="polite"></span>
+      </div>
+      <input type="search" id="country-search" placeholder="Search" autocomplete="off" spellcheck="false" />
+      <div class="chips" id="continent-chips" role="group" aria-label="Continent"></div>
+      <div class="chips sub" id="region-chips" role="group" aria-label="Region" hidden></div>
+      <ul class="country-list" id="country-list"></ul>
+      <p class="empty" id="country-empty" hidden>No matches</p>
     </section>
 
     <div id="hover-label" class="hover-label" hidden></div>

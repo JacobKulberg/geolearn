@@ -1,6 +1,7 @@
 import { createMap } from './map.js';
 import { settings, PRESETS } from './settings.js';
 import { isHex } from './color.js';
+import { CONTINENTS, placeOf, regionsOf } from './regions.js';
 // The map data ships as its own file (not inside the JS bundle) so it stays
 // cached across app releases; the build preloads it from index.html.
 import dataUrl from './data/world.json?url';
@@ -22,6 +23,16 @@ const scrim = $('#scrim');
 const swatches = $('#swatches');
 const customInput = $('#custom-color');
 const customHex = $('#custom-hex');
+const countriesBtn = $('#countries-btn');
+const countriesPanel = $('#countries');
+const countryCount = $('#country-count');
+const searchInput = $('#country-search');
+const continentChips = $('#continent-chips');
+const regionChips = $('#region-chips');
+const countryList = $('#country-list');
+const countryEmpty = $('#country-empty');
+const phone = matchMedia('(max-width: 560px)');
+let selectedName = null; // mirrored from the map, for the list highlight
 
 const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRESETS[0].hex;
 
@@ -42,8 +53,9 @@ const map = createMap(canvas, {
     const top = y + 18 + r.height > innerHeight ? y - 10 - r.height : y + 18;
     hoverLabel.style.transform = `translate(${left}px, ${top}px)`;
   },
-  onSelect(name) {
-    selectedEl.textContent = name ?? '';
+  onSelect(name, disputed) {
+    selectedEl.replaceChildren(...(disputed ? [Object.assign(document.createElement('small'), { textContent: 'Disputed' })] : []), name ?? '');
+    markSelected(name);
   },
 });
 
@@ -92,17 +104,166 @@ settings.subscribe((key, value) => {
 applyAccent(startAccent);
 applyMode(settings.get('mode') === 'flat' ? 'flat' : 'globe', false);
 
-// ---------- settings panel ----------
+// ---------- panels ----------
 
-function setPanel(open) {
-  panel.hidden = !open;
-  scrim.hidden = !open;
-  settingsBtn.setAttribute('aria-expanded', String(open));
+const panels = [
+  [panel, settingsBtn],
+  [countriesPanel, countriesBtn],
+];
+
+// Only one panel is open at a time; null closes them all.
+function openPanel(target) {
+  for (const [p, btn] of panels) {
+    p.hidden = p !== target;
+    btn.setAttribute('aria-expanded', String(p === target));
+  }
+  scrim.hidden = !target;
+  if (target === countriesPanel && !phone.matches) searchInput.focus();
+}
+const openNow = () => panels.find(([p]) => !p.hidden)?.[0] ?? null;
+
+for (const [p, btn] of panels) btn.addEventListener('click', () => openPanel(p.hidden ? p : null));
+scrim.addEventListener('click', () => openPanel(null));
+canvas.addEventListener('pointerdown', () => openPanel(null));
+
+// ---------- countries list ----------
+
+const fold = (s) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+const entries = map
+  .list()
+  .map(({ name, disputed }) => ({ name, disputed, key: fold(name), ...placeOf(name) }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+const countriesOnly = entries.filter((c) => !c.disputed);
+const disputedOnly = entries.filter((c) => c.disputed);
+
+// Disputed areas get their own chip in every row: on the top row it lists all
+// of them, on a continent's region row it lists the ones in that continent.
+const filter = { continent: null, region: null, disputed: false, query: '' };
+
+function chip(label, count, pressed, onClick, extra = '') {
+  const b = document.createElement('button');
+  b.className = `chip ${extra}`.trim();
+  b.setAttribute('aria-pressed', String(pressed));
+  b.append(label, Object.assign(document.createElement('span'), { textContent: count }));
+  b.addEventListener('click', onClick);
+  return b;
 }
 
-settingsBtn.addEventListener('click', () => setPanel(panel.hidden));
-scrim.addEventListener('click', () => setPanel(false));
-canvas.addEventListener('pointerdown', () => setPanel(false));
+const countIn = (list, key, value) => list.filter((c) => c[key] === value).length;
+
+function renderChips() {
+  const { continent, region, disputed } = filter;
+  continentChips.replaceChildren(
+    chip('All', countriesOnly.length, !continent && !disputed, () => setFilter(null, null, false)),
+    ...CONTINENTS.map((k) =>
+      chip(k, countIn(countriesOnly, 'continent', k), continent === k, () => setFilter(k, null, false)),
+    ),
+    chip('Disputed', disputedOnly.length, !continent && disputed, () => setFilter(null, null, true), 'disputed'),
+  );
+
+  const regions = continent ? regionsOf(continent) : [];
+  const disputedHere = continent ? countIn(disputedOnly, 'continent', continent) : 0;
+  // A continent with a single region and nothing disputed (South America) has
+  // nothing to narrow.
+  const showRow = regions.length > 1 || disputedHere > 0;
+  regionChips.hidden = !showRow;
+  regionChips.replaceChildren(
+    ...(!showRow
+      ? []
+      : [
+          chip('All', countIn(countriesOnly, 'continent', continent), !region && !disputed, () =>
+            setFilter(continent, null, false),
+          ),
+          ...(regions.length > 1
+            ? regions.map((r) =>
+                chip(r, countIn(countriesOnly, 'region', r), region === r, () => setFilter(continent, r, false)),
+              )
+            : []),
+          ...(disputedHere
+            ? [chip('Disputed', disputedHere, disputed, () => setFilter(continent, null, true), 'disputed')]
+            : []),
+        ]),
+  );
+}
+
+const matchesPlace = (c) =>
+  (!filter.continent || c.continent === filter.continent) && (!filter.region || c.region === filter.region);
+
+function visible() {
+  const q = fold(filter.query.trim());
+  const pool = filter.disputed ? disputedOnly : countriesOnly;
+  const shown = pool.filter((c) => matchesPlace(c) && (!q || c.key.includes(q)));
+  // A search in the countries view also turns up matching disputed areas, so
+  // typing "Palestine" never comes back empty.
+  if (q && !filter.disputed) {
+    const extra = disputedOnly.filter((c) => matchesPlace(c) && c.key.includes(q));
+    return [...shown, ...extra].sort((a, b) => a.name.localeCompare(b.name));
+  }
+  return shown;
+}
+
+function renderList() {
+  const shown = visible();
+  const pool = filter.disputed ? disputedOnly : countriesOnly;
+  const counted = shown.filter((c) => c.disputed === filter.disputed).length;
+  const noun = filter.disputed ? 'disputed' : 'countries';
+  countryCount.textContent =
+    counted === pool.length ? `${pool.length} ${noun}` : `${counted} of ${pool.length} ${noun}`;
+  countryEmpty.hidden = shown.length > 0;
+  countryList.replaceChildren(
+    ...shown.map((c) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.dataset.name = c.name;
+      if (c.disputed) b.classList.add('disputed');
+      b.setAttribute('aria-current', String(c.name === selectedName));
+      // Flag disputed areas mixed into the countries view; otherwise show the
+      // region, unless a region is already the filter.
+      const tag = c.disputed && !filter.disputed ? 'disputed' : filter.region ? '' : c.region;
+      b.append(c.name, Object.assign(document.createElement('span'), { textContent: tag }));
+      li.append(b);
+      return li;
+    }),
+  );
+}
+
+function setFilter(continent, region, disputed) {
+  Object.assign(filter, { continent, region, disputed });
+  renderChips();
+  renderList();
+  countryList.scrollTop = 0;
+}
+
+function pick(name) {
+  map.selectByName(name);
+  // On phones the sheet covers the map, so get out of the way.
+  if (phone.matches) openPanel(null);
+}
+
+countryList.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-name]');
+  if (b) pick(b.dataset.name);
+});
+searchInput.addEventListener('input', () => {
+  filter.query = searchInput.value;
+  renderList();
+  countryList.scrollTop = 0;
+});
+searchInput.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const first = visible()[0];
+  if (first) pick(first.name);
+});
+
+function markSelected(name) {
+  selectedName = name;
+  for (const b of countryList.querySelectorAll('button[data-name]')) {
+    b.setAttribute('aria-current', String(b.dataset.name === name));
+  }
+}
+
+renderChips();
+renderList();
 
 // ---------- offline cache ----------
 
@@ -113,6 +274,6 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (!panel.hidden) setPanel(false);
+  if (openNow()) openPanel(null);
   else map.clearSelection();
 });
