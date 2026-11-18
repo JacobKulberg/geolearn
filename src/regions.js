@@ -91,13 +91,52 @@ const DISPUTED = {
   'Siachen Glacier': ['Asia', 'Southern Asia'],
 };
 
+// Territories, placed where they are (UN M49), not where their country is.
+const TERRITORIES = {
+  'North America': {
+    'Northern America': ['Bermuda', 'Greenland', 'Saint Pierre and Miquelon'],
+    Caribbean: [
+      'Anguilla', 'Aruba', 'British Virgin Islands', 'Cayman Islands', 'Curaçao', 'Montserrat',
+      'Puerto Rico', 'Saint Barthélemy', 'Saint Martin', 'Sint Maarten',
+      'Turks and Caicos Islands', 'U.S. Virgin Islands',
+    ],
+  },
+  'South America': {
+    'South America': ['Falkland Islands', 'South Georgia and the South Sandwich Islands'],
+  },
+  Europe: {
+    'Northern Europe': ['Åland', 'Faroe Islands', 'Guernsey', 'Isle of Man', 'Jersey'],
+  },
+  Africa: {
+    'Eastern Africa': ['British Indian Ocean Territory', 'French Southern and Antarctic Lands'],
+    'Western Africa': ['Saint Helena'],
+  },
+  Asia: {
+    'Eastern Asia': ['Hong Kong', 'Macao'],
+  },
+  Oceania: {
+    'Australia and New Zealand': [
+      'Ashmore and Cartier Islands', 'Christmas Island and Cocos Islands',
+      'Heard Island and McDonald Islands', 'Norfolk Island',
+    ],
+    Melanesia: ['New Caledonia'],
+    Micronesia: ['Guam', 'Northern Mariana Islands'],
+    Polynesia: [
+      'American Samoa', 'Cook Islands', 'French Polynesia', 'Niue', 'Pitcairn Islands',
+      'Wallis and Futuna',
+    ],
+  },
+};
+
 export const CONTINENTS = Object.keys(GROUPS);
 export const regionsOf = (continent) => Object.keys(GROUPS[continent]);
 
 const PLACE = new Map();
-for (const [continent, regions] of Object.entries(GROUPS)) {
-  for (const [region, names] of Object.entries(regions)) {
-    for (const name of names) PLACE.set(name, { continent, region });
+for (const groups of [GROUPS, TERRITORIES]) {
+  for (const [continent, regions] of Object.entries(groups)) {
+    for (const [region, names] of Object.entries(regions)) {
+      for (const name of names) PLACE.set(name, { continent, region });
+    }
   }
 }
 for (const [name, [continent, region]] of Object.entries(DISPUTED)) PLACE.set(name, { continent, region });

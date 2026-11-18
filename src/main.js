@@ -40,12 +40,13 @@ const map = createMap(canvas, {
   topo: await topoReady,
   mode: settings.get('mode') === 'flat' ? 'flat' : 'globe',
   accent: startAccent,
-  onHover(name, x, y) {
+  onHover(name, x, y, of) {
     if (!name) {
       hoverLabel.hidden = true;
       return;
     }
-    hoverLabel.textContent = name;
+    // Territories also name the country they belong to: "Greenland · Denmark".
+    hoverLabel.replaceChildren(name, ...(of ? [Object.assign(document.createElement('span'), { textContent: ` · ${of}` })] : []));
     hoverLabel.hidden = false;
     // Keep the label on screen near the right/bottom edges.
     const r = hoverLabel.getBoundingClientRect();
@@ -53,8 +54,10 @@ const map = createMap(canvas, {
     const top = y + 18 + r.height > innerHeight ? y - 10 - r.height : y + 18;
     hoverLabel.style.transform = `translate(${left}px, ${top}px)`;
   },
-  onSelect(name, disputed) {
-    selectedEl.replaceChildren(...(disputed ? [Object.assign(document.createElement('small'), { textContent: 'Disputed' })] : []), name ?? '');
+  onSelect(name, disputed, of) {
+    // Above the name: "Disputed", or for a territory the country it belongs to.
+    const tag = disputed ? 'Disputed' : of;
+    selectedEl.replaceChildren(...(tag ? [Object.assign(document.createElement('small'), { textContent: tag })] : []), name ?? '');
     markSelected(name);
   },
 });
@@ -131,10 +134,18 @@ canvas.addEventListener('pointerdown', () => openPanel(null));
 const fold = (s) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 const entries = map
   .list()
-  .map(({ name, disputed }) => ({ name, disputed, key: fold(name), ...placeOf(name) }))
+  .map(({ name, disputed, of }) => ({
+    name,
+    disputed,
+    of,
+    // Territories also match their country's name: "denmark" finds Greenland.
+    key: fold(of ? `${name} ${of}` : name),
+    ...placeOf(name),
+  }))
   .sort((a, b) => a.name.localeCompare(b.name));
-const countriesOnly = entries.filter((c) => !c.disputed);
+const countriesOnly = entries.filter((c) => !c.disputed && !c.of);
 const disputedOnly = entries.filter((c) => c.disputed);
+const territoriesOnly = entries.filter((c) => c.of);
 
 // Disputed areas get their own chip in every row: on the top row it lists all
 // of them, on a continent's region row it lists the ones in that continent.
@@ -193,10 +204,11 @@ function visible() {
   const q = fold(filter.query.trim());
   const pool = filter.disputed ? disputedOnly : countriesOnly;
   const shown = pool.filter((c) => matchesPlace(c) && (!q || c.key.includes(q)));
-  // A search in the countries view also turns up matching disputed areas, so
-  // typing "Palestine" never comes back empty.
+  // A search in the countries view also turns up matching disputed areas and
+  // territories, so typing "Palestine" or "Greenland" never comes back empty.
+  // They stay out of the unfiltered list and its counts.
   if (q && !filter.disputed) {
-    const extra = disputedOnly.filter((c) => matchesPlace(c) && c.key.includes(q));
+    const extra = [...disputedOnly, ...territoriesOnly].filter((c) => matchesPlace(c) && c.key.includes(q));
     return [...shown, ...extra].sort((a, b) => a.name.localeCompare(b.name));
   }
   return shown;
@@ -205,7 +217,7 @@ function visible() {
 function renderList() {
   const shown = visible();
   const pool = filter.disputed ? disputedOnly : countriesOnly;
-  const counted = shown.filter((c) => c.disputed === filter.disputed).length;
+  const counted = shown.filter((c) => pool.includes(c)).length;
   const noun = filter.disputed ? 'disputed' : 'countries';
   countryCount.textContent =
     counted === pool.length ? `${pool.length} ${noun}` : `${counted} of ${pool.length} ${noun}`;
@@ -217,9 +229,10 @@ function renderList() {
       b.dataset.name = c.name;
       if (c.disputed) b.classList.add('disputed');
       b.setAttribute('aria-current', String(c.name === selectedName));
-      // Flag disputed areas mixed into the countries view; otherwise show the
-      // region, unless a region is already the filter.
-      const tag = c.disputed && !filter.disputed ? 'disputed' : filter.region ? '' : c.region;
+      // Flag disputed areas mixed into the countries view and name a
+      // territory's country; otherwise show the region, unless a region is
+      // already the filter.
+      const tag = c.of ?? (c.disputed && !filter.disputed ? 'disputed' : filter.region ? '' : c.region);
       b.append(c.name, Object.assign(document.createElement('span'), { textContent: tag }));
       li.append(b);
       return li;

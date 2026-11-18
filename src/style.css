@@ -158,6 +158,9 @@ button:focus-visible, input:focus-visible {
   pointer-events: none;
   white-space: nowrap;
 }
+.hover-label span {
+  color: var(--muted);
+}
 
 /* settings */
 

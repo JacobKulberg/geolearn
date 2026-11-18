@@ -47,14 +47,17 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   const ctx = canvas.getContext('2d');
   // Bounds and focus points are precomputed by build-data; GeoJSON features
   // are only decoded for countries that actually get hit-tested.
-  // Countries first, then disputed areas; globe.js uses the same order.
+  // Countries, then disputed areas, then territories; globe.js uses the same
+  // order. Territories carry `of`, the country they belong to.
   const shapes = [
     ...topo.objects.countries.geometries.map((g) => [g, false]),
     ...topo.objects.disputed.geometries.map((g) => [g, true]),
+    ...topo.objects.territories.geometries.map((g) => [g, false]),
   ];
   const countries = shapes.map(([g, disputed], index) => ({
     geom: g,
     disputed,
+    of: g.properties.of ? fullName(g.properties.of) : null,
     _f: null,
     get f() {
       return (this._f ??= feature(topo, this.geom));
@@ -308,7 +311,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
         hover = c;
         needsRender = true;
       }
-      onHover?.(c?.name ?? null, x, y);
+      onHover?.(c?.name ?? null, x, y, c?.of);
     }
     mouseMoved = false;
 
@@ -424,12 +427,12 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       hover = c;
       invalidate();
     }
-    onHover?.(c?.name ?? null, x, y);
+    onHover?.(c?.name ?? null, x, y, c?.of);
   }
 
   function select(c, { focus = true } = {}) {
     selected = c;
-    onSelect?.(c?.name ?? null, !!c?.disputed);
+    onSelect?.(c?.name ?? null, !!c?.disputed, c?.of);
     if (c && focus) flyTo(c.focus);
     invalidate();
   }
@@ -638,7 +641,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     setAccent,
     setMode,
     clearSelection: () => select(null),
-    list: () => countries.map(({ name, disputed }) => ({ name, disputed })),
+    list: () => countries.map(({ name, disputed, of }) => ({ name, disputed, of })),
     selectByName(name) {
       const c = countries.find((x) => x.name === name);
       if (c) select(c);

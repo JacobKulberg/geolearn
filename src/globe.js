@@ -111,10 +111,10 @@ export function createGlobeRenderer(topo) {
     return [];
   };
 
-  // Hoverable shapes: countries first, then disputed areas, matching the
-  // indices map.js assigns.
+  // Hoverable shapes: countries, then disputed areas, then territories,
+  // matching the indices map.js assigns.
   const disputedGeoms = topo.objects.disputed.geometries;
-  const geoms = topo.objects.countries.geometries.concat(disputedGeoms);
+  const geoms = topo.objects.countries.geometries.concat(disputedGeoms, topo.objects.territories.geometries);
   // Merged land and the shared-border mesh are precomputed by build-data.
   const land = polygonsOf(topo.objects.land);
   const borders = topo.objects.borders.arcs.map(sequence);

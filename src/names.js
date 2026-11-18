@@ -15,6 +15,27 @@ const FULL = {
   'St. Kitts and Nevis': 'Saint Kitts and Nevis',
   'St. Vin. and Gren.': 'Saint Vincent and the Grenadines',
   'W. Sahara': 'Western Sahara',
+  // Territories
+  'Ashmore and Cartier Is.': 'Ashmore and Cartier Islands',
+  'Br. Indian Ocean Ter.': 'British Indian Ocean Territory',
+  'British Virgin Is.': 'British Virgin Islands',
+  'Cayman Is.': 'Cayman Islands',
+  'Cook Is.': 'Cook Islands',
+  'Faeroe Is.': 'Faroe Islands',
+  'Falkland Is.': 'Falkland Islands',
+  'Fr. Polynesia': 'French Polynesia',
+  'Fr. S. Antarctic Lands': 'French Southern and Antarctic Lands',
+  'Heard I. and McDonald Is.': 'Heard Island and McDonald Islands',
+  'Indian Ocean Ter.': 'Christmas Island and Cocos Islands',
+  'N. Mariana Is.': 'Northern Mariana Islands',
+  'Pitcairn Is.': 'Pitcairn Islands',
+  'S. Geo. and the Is.': 'South Georgia and the South Sandwich Islands',
+  'St-Barthélemy': 'Saint Barthélemy',
+  'St-Martin': 'Saint Martin',
+  'St. Pierre and Miquelon': 'Saint Pierre and Miquelon',
+  'Turks and Caicos Is.': 'Turks and Caicos Islands',
+  'U.S. Virgin Is.': 'U.S. Virgin Islands',
+  'Wallis and Futuna Is.': 'Wallis and Futuna',
 };
 
 export const fullName = (name) => FULL[name] ?? name;
