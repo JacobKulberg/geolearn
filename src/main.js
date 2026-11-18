@@ -134,18 +134,20 @@ canvas.addEventListener('pointerdown', () => openPanel(null));
 const fold = (s) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 const entries = map
   .list()
-  .map(({ name, disputed, of }) => ({
+  .map(({ name, disputed, of, other }) => ({
     name,
     disputed,
     of,
+    other,
     // Territories also match their country's name: "denmark" finds Greenland.
     key: fold(of ? `${name} ${of}` : name),
     ...placeOf(name),
   }))
   .sort((a, b) => a.name.localeCompare(b.name));
-const countriesOnly = entries.filter((c) => !c.disputed && !c.of);
+const countriesOnly = entries.filter((c) => !c.disputed && !c.of && !c.other);
 const disputedOnly = entries.filter((c) => c.disputed);
-const territoriesOnly = entries.filter((c) => c.of);
+// Territories and other places (Antarctica): only ever shown by a search.
+const territoriesOnly = entries.filter((c) => c.of || c.other);
 
 // Disputed areas get their own chip in every row: on the top row it lists all
 // of them, on a continent's region row it lists the ones in that continent.

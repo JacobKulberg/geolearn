@@ -10,8 +10,9 @@
 //   disputed   disputed areas, hoverable and drawn hatched
 //   territories  dependencies, hoverable, each with `of`: the country it
 //              belongs to
-//   land, landFlat, borders  merged fill and border mesh over everything,
-//              including Antarctica, which is drawn but not hoverable
+//   other      places that are neither countries nor anyone's territory
+//              (Antarctica), hoverable
+//   land, landFlat, borders  merged fill and border mesh over everything
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -53,7 +54,10 @@ const TERRITORIES = {
   'Åland': 'Finland',
 };
 
-// Drawn as land and bordered, but never hoverable.
+// Hoverable, but neither a country nor a territory.
+const OTHER = ['Antarctica'];
+
+// Not counted as countries.
 const NOT_COUNTRIES = new Set(['Antarctica', ...Object.keys(TERRITORIES)]);
 
 // ---------- source shapes ----------
@@ -206,6 +210,10 @@ const unique = (gs) => [...new Set(gs.map(nameOf))];
 const countries = group(unique(all.filter((g) => !DISPUTED.has(nameOf(g)) && !NOT_COUNTRIES.has(nameOf(g)))));
 const disputed = group([...DISPUTED]);
 const territories = group(Object.keys(TERRITORIES));
+// Natural Earth stores Antarctica's mainland with the polar band as the first
+// ring and the coast second, but the globe renderer takes the first ring as the
+// outline. Merging puts the rings in the same order as the land shape.
+const other = OTHER.map((n) => ({ ...mergeArcs(out, all.filter((g) => nameOf(g) === n)), properties: { name: n } }));
 if (countries.length !== 196) throw new Error(`expected 196 countries, got ${countries.length}`);
 for (const owner of new Set(Object.values(TERRITORIES))) {
   if (!countries.some((g) => nameOf(g) === owner)) throw new Error(`unknown country: ${owner}`);
@@ -215,7 +223,7 @@ for (const owner of new Set(Object.values(TERRITORIES))) {
 const r2 = (v) => Math.round(v * 100) / 100;
 const down = (v) => Math.floor(v * 100) / 100;
 const up = (v) => Math.ceil(v * 100) / 100;
-for (const g of [...countries, ...disputed, ...territories]) {
+for (const g of [...countries, ...disputed, ...territories, ...other]) {
   const f = feature(out, g);
   const [[w, s], [e, n]] = geoBounds(f);
   const owner = TERRITORIES[nameOf(g)];
@@ -235,6 +243,7 @@ out.objects = {
   countries: { type: 'GeometryCollection', geometries: countries },
   disputed: { type: 'GeometryCollection', geometries: disputed },
   territories: { type: 'GeometryCollection', geometries: territories },
+  other: { type: 'GeometryCollection', geometries: other },
   land: mergeArcs(out, all),
   landFlat: mergeArcs(out, all.filter((g) => !isAntarctica(g))),
   borders: meshArcs(out, everything, (a, b) => a !== b && nameOf(a) !== nameOf(b)),
@@ -260,4 +269,4 @@ function focusPoint(f) {
 
 const after = out.arcs.reduce((n, a) => n + a.length, 0);
 writeFileSync(new URL('../src/data/world.json', import.meta.url), JSON.stringify(out));
-console.log(`points ${before} -> ${after}, ${countries.length} countries, ${disputed.length} disputed, ${territories.length} territories`);
+console.log(`points ${before} -> ${after}, ${countries.length} countries, ${disputed.length} disputed, ${territories.length} territories, ${other.length} other`);

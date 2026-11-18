@@ -47,16 +47,19 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   const ctx = canvas.getContext('2d');
   // Bounds and focus points are precomputed by build-data; GeoJSON features
   // are only decoded for countries that actually get hit-tested.
-  // Countries, then disputed areas, then territories; globe.js uses the same
-  // order. Territories carry `of`, the country they belong to.
+  // Countries, then disputed areas, then territories, then other places
+  // (Antarctica); globe.js uses the same order. Territories carry `of`, the
+  // country they belong to.
   const shapes = [
-    ...topo.objects.countries.geometries.map((g) => [g, false]),
-    ...topo.objects.disputed.geometries.map((g) => [g, true]),
-    ...topo.objects.territories.geometries.map((g) => [g, false]),
+    ...topo.objects.countries.geometries.map((g) => [g, false, false]),
+    ...topo.objects.disputed.geometries.map((g) => [g, true, false]),
+    ...topo.objects.territories.geometries.map((g) => [g, false, false]),
+    ...topo.objects.other.geometries.map((g) => [g, false, true]),
   ];
-  const countries = shapes.map(([g, disputed], index) => ({
+  const countries = shapes.map(([g, disputed, other], index) => ({
     geom: g,
     disputed,
+    other,
     of: g.properties.of ? fullName(g.properties.of) : null,
     _f: null,
     get f() {
@@ -641,7 +644,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     setAccent,
     setMode,
     clearSelection: () => select(null),
-    list: () => countries.map(({ name, disputed, of }) => ({ name, disputed, of })),
+    list: () => countries.map(({ name, disputed, of, other }) => ({ name, disputed, of, other })),
     selectByName(name) {
       const c = countries.find((x) => x.name === name);
       if (c) select(c);
