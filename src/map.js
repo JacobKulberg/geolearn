@@ -647,7 +647,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     list: () => countries.map(({ name, disputed, of, other }) => ({ name, disputed, of, other })),
     selectByName(name) {
       const c = countries.find((x) => x.name === name);
-      if (c) select(c);
+      if (!c) return;
+      // Picking from the list stops the spin, just like clicking the map does.
+      stopMotion();
+      select(c);
     },
   };
 }
