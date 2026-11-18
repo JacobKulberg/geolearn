@@ -8,8 +8,6 @@
 // the rim and runs of them are drawn as rim arcs, which gives correct horizon
 // clipping for fills.
 
-import { mergeArcs, meshArcs } from 'topojson-client';
-
 const RAD = Math.PI / 180;
 const TAU = 2 * Math.PI;
 
@@ -110,8 +108,9 @@ export function createGlobeRenderer(topo) {
   };
 
   const geoms = topo.objects.countries.geometries;
-  const land = polygonsOf(mergeArcs(topo, geoms));
-  const borders = meshArcs(topo, topo.objects.countries, (a, b) => a !== b).arcs.map(sequence);
+  // Merged land and the shared-border mesh are precomputed by build-data.
+  const land = polygonsOf(topo.objects.land);
+  const borders = topo.objects.borders.arcs.map(sequence);
   const countries = geoms.map(polygonsOf);
   const graticule = extra.map((_, k) => {
     const i = topoArcs.length + k;

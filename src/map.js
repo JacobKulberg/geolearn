@@ -1,19 +1,15 @@
 import {
-  geoArea,
-  geoBounds,
-  geoCentroid,
   geoContains,
   geoDistance,
   geoInterpolate,
   geoMercator,
   geoOrthographic,
-  geoPath,
 } from 'd3-geo';
-import { feature, merge, mesh } from 'topojson-client';
-import topo from './data/world.json';
+import { feature } from 'topojson-client';
 import { mix, rgba } from './color.js';
 import { fullName } from './names.js';
 import { createGlobeRenderer } from './globe.js';
+import { createFlatPaths } from './flat.js';
 
 export const BG = '#101211';
 
@@ -32,67 +28,58 @@ const LAT_BOTTOM = -58;
 const TAP_SLOP = 6;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
 const mercY = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * RAD) / 2));
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const isAntarctica = (f) => f.properties.name === 'Antarctica';
 
-// Land is filled as one merged shape and borders are stroked as one mesh, so
-// every shared edge is drawn exactly once per frame.
-function prepare() {
-  const geoms = topo.objects.countries.geometries;
-  return {
-    landFlat: merge(topo, geoms.filter((g) => g.properties.name !== 'Antarctica')),
-    borders: mesh(topo, topo.objects.countries, (a, b) => a !== b),
-    features: feature(topo, topo.objects.countries).features,
-  };
-}
-
-// Centroid of the largest polygon, so France centers on France rather than
-// somewhere in the Atlantic between Paris and French Guiana.
-function focusPoint(f) {
-  const g = f.geometry;
-  if (g.type !== 'MultiPolygon') return geoCentroid(f);
-  let best = null;
-  let max = -1;
-  for (const coordinates of g.coordinates) {
-    const poly = { type: 'Polygon', coordinates };
-    const a = geoArea(poly);
-    if (a > max) {
-      max = a;
-      best = poly;
-    }
-  }
-  return geoCentroid(best);
-}
+// Runs fn when the browser is idle (or soon, where requestIdleCallback is
+// missing), so optional setup never delays the first frame.
+const whenIdle = (fn) =>
+  window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 200);
 
 function inBounds([[w, s], [e, n]], [lon, lat]) {
   if (lat < s || lat > n) return false;
   return w <= e ? lon >= w && lon <= e : lon >= w || lon <= e;
 }
 
-export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover, onSelect }) {
+export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, onHover, onSelect }) {
   const ctx = canvas.getContext('2d');
-  const data = prepare();
-  const globeRenderer = createGlobeRenderer(topo);
-  const countries = data.features.map((f, index) => ({
-    f,
+  // Bounds and focus points are precomputed by build-data; GeoJSON features
+  // are only decoded for countries that actually get hit-tested.
+  const countries = topo.objects.countries.geometries.map((g, index) => ({
+    geom: g,
+    _f: null,
+    get f() {
+      return (this._f ??= feature(topo, this.geom));
+    },
     index,
-    name: fullName(f.properties.name),
-    bounds: geoBounds(f),
-    focus: focusPoint(f),
-    flat: !isAntarctica(f),
+    name: fullName(g.properties.name),
+    bounds: g.properties.bounds,
+    focus: g.properties.focus,
+    flat: g.properties.name !== 'Antarctica',
     flatPath: null, // Path2D, built on first highlight
   }));
 
-  // Only used for hit testing (invert); drawing goes through globeRenderer.
+  // Each view's geometry is built the first time it's needed; the view not
+  // shown at startup is prepared in idle time so toggling stays instant.
+  let globeR = null;
+  const getGlobe = () => (globeR ??= createGlobeRenderer(topo));
+
+  // Only used for hit testing (invert); drawing goes through getGlobe().
   const ortho = geoOrthographic().clipAngle(90);
   const merc = geoMercator();
 
-  const unitMerc = geoMercator().scale(UNIT).translate([0, 0]);
-  const unitPath = geoPath(unitMerc);
-  const flatLand = new Path2D(unitPath(data.landFlat));
-  const flatBorders = new Path2D(unitPath(data.borders));
-  const flatPathFor = (c) => (c.flatPath ??= new Path2D(unitPath(c.f)));
+  let flatPaths = null;
+  const getFlatPaths = () => (flatPaths ??= createFlatPaths(topo, UNIT));
+  let flatShapes = null;
+  // Land is filled as one merged shape and borders are stroked as one mesh, so
+  // every shared edge is drawn exactly once per frame.
+  const flatGeometry = () =>
+    (flatShapes ??= {
+      land: getFlatPaths().polygons(topo.objects.landFlat),
+      borders: getFlatPaths().lines(topo.objects.borders),
+    });
+  const flatPathFor = (c) => (c.flatPath ??= getFlatPaths().polygons(c.geom));
 
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -120,15 +107,20 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   // Phones get a globe that nearly fills the width; desktops leave more air.
   const globeRadius = () => (Math.min(w, h) / 2) * (w < 560 ? 0.94 : 0.86);
-  // Fit the full width on landscape screens; on tall phone screens favour a
-  // usable height and let the user pan sideways.
-  const flatBase = () => Math.max(w / (2 * Math.PI), (h * 0.62) / (mercY(LAT_TOP) - mercY(LAT_BOTTOM)));
-  const flatMinK = () => Math.min(1, w / (2 * Math.PI) / flatBase());
+  // At k = 1 the cropped latitude band exactly fills the screen height; the
+  // map repeats horizontally, so width never constrains it.
+  const flatBase = () => h / (mercY(LAT_TOP) - mercY(LAT_BOTTOM));
+  const flatMinK = () => 1;
+  const worldWidth = () => 2 * Math.PI * flatBase() * flat.k;
 
+  // Wrap cx so the nearest world copy is centered within half a world of the
+  // screen center (keeps numbers small during endless panning), and keep the
+  // latitude band covering the full height.
   function clampFlat() {
     const s = flatBase() * flat.k;
-    const half = Math.PI * s;
-    flat.cx = 2 * half <= w ? w / 2 : clamp(flat.cx, w - half, half);
+    const W = 2 * Math.PI * s;
+    if (!(W > 0)) return;
+    flat.cx = w / 2 + ((((flat.cx - w / 2 + W / 2) % W) + W) % W) - W / 2;
     const top = s * mercY(LAT_TOP);
     const bot = s * mercY(LAT_BOTTOM);
     flat.cy = top - bot <= h ? h / 2 + (top + bot) / 2 : clamp(flat.cy, h + bot, top);
@@ -136,7 +128,7 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   function centerFlatOn([lon, lat]) {
     const s = flatBase() * flat.k;
-    flat.cx = w / 2 - s * lon * RAD;
+    flat.cx = w / 2 - s * wrapLon(lon) * RAD;
     flat.cy = h / 2 + s * mercY(clamp(lat, -80, 80));
     clampFlat();
   }
@@ -153,7 +145,7 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   function screenCenter() {
     const p = projection().invert([w / 2, h / 2]);
-    return p && Number.isFinite(p[0]) ? p : null;
+    return p && Number.isFinite(p[0]) ? [wrapLon(p[0]), p[1]] : null;
   }
 
   // ---------- rendering ----------
@@ -169,6 +161,7 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   function renderGlobe() {
     const r = globeRadius() * globe.k;
+    const globeRenderer = getGlobe();
     globeRenderer.project(-globe.rot[0], -globe.rot[1], r, w / 2, h / 2);
 
     ctx.beginPath();
@@ -205,20 +198,36 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   function renderFlat() {
     const s = (flatBase() * flat.k) / UNIT;
-    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * flat.cx, dpr * flat.cy);
+    const W = worldWidth();
+    // Before the first resize the canvas has no size, and W = 0 would make the
+    // tiling loops below spin forever.
+    if (!(W > 0)) return;
+    const lit = highlights();
+    const { land, borders } = flatGeometry();
 
-    ctx.fillStyle = colors.accent;
-    ctx.fill(flatLand);
+    // Draw one copy of the world per period that intersects the viewport.
+    // Shapes crossing the antimeridian spill up to ~20° past a copy's edge, so
+    // copies just outside the viewport are drawn too.
+    const spill = W / 18;
+    let x = flat.cx;
+    while (x - W / 2 - spill > 0) x -= W;
+    while (x + W / 2 + spill <= 0) x += W;
+    for (; x - W / 2 - spill < w; x += W) {
+      ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * flat.cy);
 
-    for (const [c, fill] of highlights()) {
-      ctx.fillStyle = fill;
-      ctx.fill(flatPathFor(c));
+      ctx.fillStyle = colors.accent;
+      ctx.fill(land);
+
+      for (const [c, fill] of lit) {
+        ctx.fillStyle = fill;
+        ctx.fill(flatPathFor(c));
+      }
+
+      ctx.strokeStyle = BG;
+      ctx.lineWidth = BORDER / s;
+      ctx.lineJoin = 'round';
+      ctx.stroke(borders);
     }
-
-    ctx.strokeStyle = BG;
-    ctx.lineWidth = BORDER / s;
-    ctx.lineJoin = 'round';
-    ctx.stroke(flatBorders);
   }
 
   function highlights() {
@@ -250,6 +259,19 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
       if (Math.hypot(inertia.vx, inertia.vy) < 0.015) inertia = null;
       active = true;
     }
+
+    // Re-hit-test the resting mouse whenever the mouse moved or the view
+    // changed underneath it (spin, fly-to, inertia, wheel zoom).
+    if (mouse && !pointers.size && (mouseMoved || needsRender)) {
+      const [x, y] = mouse;
+      const c = hitTest(x, y);
+      if (c !== hover) {
+        hover = c;
+        needsRender = true;
+      }
+      onHover?.(c?.name ?? null, x, y);
+    }
+    mouseMoved = false;
 
     if (needsRender) render();
     if (active) schedule();
@@ -318,7 +340,9 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
       const sx = flat.cx;
       const sy = flat.cy;
       centerFlatOn([lon, lat]);
-      const tx = flat.cx;
+      // Fly to whichever copy of the target is closest.
+      const W = worldWidth();
+      const tx = flat.cx + Math.round((sx - flat.cx) / W) * W;
       const ty = flat.cy;
       flat.cx = sx;
       flat.cy = sy;
@@ -329,6 +353,7 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
         const e = easeInOut(t);
         flat.cx = sx + (tx - sx) * e;
         flat.cy = sy + (ty - sy) * e;
+        if (t >= 1) clampFlat();
         return t >= 1;
       };
     }
@@ -346,8 +371,9 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
   function hitTest(x, y) {
     const proj = projection();
     if (mode === 'globe' && Math.hypot(x - w / 2, y - h / 2) > proj.scale()) return null;
-    const p = proj.invert([x, y]);
+    let p = proj.invert([x, y]);
     if (!p || !Number.isFinite(p[0])) return null;
+    p = [wrapLon(p[0]), p[1]];
     for (const c of countries) {
       if (mode === 'flat' && !c.flat) continue;
       if (inBounds(c.bounds, p) && geoContains(c.f, p)) return c;
@@ -375,7 +401,8 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
   const pointers = new Map();
   let gesture = null;
   let pinch = null;
-  let hoverQueued = null;
+  let mouse = null; // last mouse position over the canvas, while not dragging
+  let mouseMoved = false;
 
   const local = (e) => {
     const r = canvas.getBoundingClientRect();
@@ -413,19 +440,16 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   canvas.addEventListener('pointermove', (e) => {
     const p = local(e);
+    // Track the mouse during drags too, so hover resumes from the right spot
+    // once the button is released (e.g. while inertia is still moving the map).
+    if (e.pointerType === 'mouse') mouse = p;
 
     if (!pointers.has(e.pointerId)) {
       if (e.pointerType === 'mouse') {
-        // Coalesce hover hit-tests to one per frame.
-        const queued = hoverQueued;
-        hoverQueued = p;
-        if (!queued) {
-          requestAnimationFrame(() => {
-            const [x, y] = hoverQueued;
-            hoverQueued = null;
-            setHover(hitTest(x, y), x, y);
-          });
-        }
+        // Hover hit-tests run in frame(), at most once per frame.
+        mouse = p;
+        mouseMoved = true;
+        schedule();
       }
       return;
     }
@@ -492,7 +516,9 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
   canvas.addEventListener('pointerup', endPointer);
   canvas.addEventListener('pointercancel', endPointer);
   canvas.addEventListener('pointerleave', (e) => {
-    if (e.pointerType === 'mouse' && !pointers.size) setHover(null);
+    if (e.pointerType !== 'mouse') return;
+    mouse = null;
+    if (!pointers.size) setHover(null);
   });
 
   canvas.addEventListener(
@@ -567,6 +593,7 @@ export function createMap(canvas, { mode: initialMode = 'globe', accent, onHover
 
   setAccent(accent);
   schedule();
+  whenIdle(() => (mode === 'globe' ? flatGeometry() : getGlobe()));
 
   return {
     setAccent,

@@ -1,6 +1,14 @@
 import { createMap } from './map.js';
 import { settings, PRESETS } from './settings.js';
 import { isHex } from './color.js';
+// The map data ships as its own file (not inside the JS bundle) so it stays
+// cached across app releases; the build preloads it from index.html.
+import dataUrl from './data/world.json?url';
+
+const topoReady = fetch(dataUrl).then((r) => {
+  if (!r.ok) throw new Error(`map data: HTTP ${r.status}`);
+  return r.json();
+});
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -18,6 +26,7 @@ const customHex = $('#custom-hex');
 const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRESETS[0].hex;
 
 const map = createMap(canvas, {
+  topo: await topoReady,
   mode: settings.get('mode') === 'flat' ? 'flat' : 'globe',
   accent: startAccent,
   onHover(name, x, y) {
@@ -94,6 +103,13 @@ function setPanel(open) {
 settingsBtn.addEventListener('click', () => setPanel(panel.hidden));
 scrim.addEventListener('click', () => setPanel(false));
 canvas.addEventListener('pointerdown', () => setPanel(false));
+
+// ---------- offline cache ----------
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  // Registered after the map is up, so it never competes with first paint.
+  navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
+}
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;

@@ -7,7 +7,8 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { quantize } from 'topojson-client';
+import { geoArea, geoBounds, geoCentroid } from 'd3-geo';
+import { feature, mergeArcs, meshArcs, quantize } from 'topojson-client';
 import { presimplify, quantile, simplify, sphericalTriangleArea } from 'topojson-simplify';
 
 const require = createRequire(import.meta.url);
@@ -41,7 +42,45 @@ out.arcs = out.arcs.map((arc) => {
 delete out.transform;
 delete out.objects.land;
 out = quantize(out, 1e5);
-for (const g of out.objects.countries.geometries) g.properties = { name: g.properties.name };
+
+// Precompute everything the app would otherwise derive at startup.
+const geoms = out.objects.countries.geometries;
+const isAntarctica = (g) => g.properties.name === 'Antarctica';
+const r2 = (v) => Math.round(v * 100) / 100;
+const down = (v) => Math.floor(v * 100) / 100;
+const up = (v) => Math.ceil(v * 100) / 100;
+
+for (const g of geoms) {
+  const f = feature(out, g);
+  const [[w, s], [e, n]] = geoBounds(f);
+  g.properties = {
+    name: g.properties.name,
+    // Rounded outward so the bounds still contain the whole country.
+    bounds: [[down(w), down(s)], [up(e), up(n)]],
+    focus: focusPoint(f).map(r2),
+  };
+}
+out.objects.land = mergeArcs(out, geoms);
+out.objects.landFlat = mergeArcs(out, geoms.filter((g) => !isAntarctica(g)));
+out.objects.borders = meshArcs(out, out.objects.countries, (a, b) => a !== b);
+
+// Centroid of the largest polygon, so France centers on France rather than
+// somewhere in the Atlantic between Paris and French Guiana.
+function focusPoint(f) {
+  const g = f.geometry;
+  if (g.type !== 'MultiPolygon') return geoCentroid(f);
+  let best = null;
+  let max = -1;
+  for (const coordinates of g.coordinates) {
+    const poly = { type: 'Polygon', coordinates };
+    const a = geoArea(poly);
+    if (a > max) {
+      max = a;
+      best = poly;
+    }
+  }
+  return geoCentroid(best);
+}
 
 const after = out.arcs.reduce((n, a) => n + a.length, 0);
 writeFileSync(new URL('../src/data/world.json', import.meta.url), JSON.stringify(out));
