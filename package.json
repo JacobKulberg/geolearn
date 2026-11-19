@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "data": "node scripts/build-data.mjs"
+    "data": "node scripts/build-data.mjs && node scripts/build-info.mjs",
+    "info": "node scripts/build-info.mjs"
   },
   "dependencies": {
     "d3-geo": "^3.1.2",
@@ -17,6 +18,7 @@
     "topojson-server": "^3.0.1",
     "topojson-simplify": "^3.0.3",
     "vite": "^8.3.8",
-    "world-atlas": "^2.0.2"
+    "world-atlas": "^2.0.2",
+    "world-countries": "^5.1.0"
   }
 }

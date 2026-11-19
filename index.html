@@ -45,10 +45,20 @@
       <p class="empty" id="country-empty" hidden>No matches</p>
     </section>
 
+    <aside id="info" class="info" hidden aria-label="Details" aria-live="polite">
+      <div class="panel-head">
+        <span class="label" id="info-kind"></span>
+        <button class="link muted" id="info-close">close</button>
+      </div>
+      <div class="flag" id="info-flag-box" hidden><img id="info-flag" alt="" /></div>
+      <h2 id="info-name"></h2>
+      <p class="official" id="info-official" hidden></p>
+      <dl class="facts" id="info-facts"></dl>
+    </aside>
+
     <div id="hover-label" class="hover-label" hidden></div>
 
     <footer class="bar bottom">
-      <div class="selected" id="selected" aria-live="polite"></div>
       <div class="toggle" role="radiogroup" aria-label="Projection">
         <button role="radio" data-mode="globe" aria-checked="true">Globe</button>
         <button role="radio" data-mode="flat" aria-checked="false">Mercator</button>

@@ -8,6 +8,10 @@
   --pad: 20px;
   --font: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  /* Every animation eases in and out (cubic, the same curve map.js uses). */
+  --ease: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur: 340ms;
+  --dur-fast: 200ms;
 }
 
 * { box-sizing: border-box; }
@@ -46,7 +50,7 @@ button:focus-visible, input:focus-visible {
   display: block;
   touch-action: none;
   cursor: grab;
-  transition: opacity 160ms ease;
+  transition: opacity 160ms var(--ease);
 }
 #map.dragging { cursor: grabbing; }
 #map.fading { opacity: 0; }
@@ -64,6 +68,7 @@ button:focus-visible, input:focus-visible {
   padding-left: max(var(--pad), env(safe-area-inset-left));
   padding-right: max(var(--pad), env(safe-area-inset-right));
   pointer-events: none;
+  transition: left var(--dur) var(--ease);
 }
 .bar > * { pointer-events: auto; }
 
@@ -99,31 +104,104 @@ button:focus-visible, input:focus-visible {
   gap: 18px;
 }
 
-/* selected country */
+/* info sidebar: the selected place */
 
-.selected {
-  min-width: 0;
+.info {
+  position: fixed;
+  top: calc(max(14px, env(safe-area-inset-top)) + 44px);
+  left: max(var(--pad), env(safe-area-inset-left));
+  width: 280px;
+  max-height: calc(100dvh - max(14px, env(safe-area-inset-top)) - 44px - max(var(--pad), env(safe-area-inset-bottom)));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 8px 16px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  z-index: 5;
+  transition:
+    transform var(--dur) var(--ease),
+    opacity var(--dur) var(--ease),
+    display var(--dur) allow-discrete;
+}
+/* Slides in from the left (or up from the bottom on phones) and back out. */
+.info[hidden] {
+  display: none;
+  transform: translateX(calc(-100% - 24px));
+}
+@starting-style {
+  .info:not([hidden]) { transform: translateX(calc(-100% - 24px)); }
+}
+
+/* At the flag's own proportions (--r, width over height): as wide as the
+   panel, unless that would make it taller than --flag-h. */
+.flag {
+  --flag-h: 210px;
+  display: flex;
+  justify-content: center;
+  margin: 4px 0 14px;
+}
+.flag img {
+  display: block;
+  width: min(100%, calc(var(--flag-h) * var(--r)));
+  aspect-ratio: var(--r);
+  /* Outlines the flag's own shape, so dark edges don't vanish into the panel. */
+  filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
+}
+.flag[hidden] { display: none; }
+
+.info h2 {
+  margin: 0;
   font-size: 22px;
   font-weight: 500;
   letter-spacing: -0.01em;
   line-height: 1.15;
-  color: var(--fg);
   overflow-wrap: anywhere;
-  pointer-events: none;
 }
-.selected small {
-  display: block;
-  margin-bottom: 4px;
+.official {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.official[hidden] { display: none; }
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 14px;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.facts dt {
+  padding-top: 2px;
   font: 11px var(--mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
 }
+.facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.place {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  text-underline-offset: 2px;
+}
+.place:hover { text-decoration-color: currentColor; }
 
 /* projection toggle */
 
 .toggle {
   flex: none;
+  margin-left: auto;
   display: flex;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -174,8 +252,23 @@ button:focus-visible, input:focus-visible {
   border: 1px solid var(--line);
   border-radius: 8px;
   z-index: 10;
+  /* allow-discrete keeps the panel shown while it eases out. */
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
+    display var(--dur-fast) allow-discrete;
 }
 .panel[hidden], .scrim[hidden] { display: none; }
+.panel[hidden] {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+@starting-style {
+  .panel:not([hidden]) {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
 
 .panel-head {
   display: flex;
@@ -356,12 +449,52 @@ button:focus-visible, input:focus-visible {
 
 .scrim { display: none; }
 
+/* Wide screens: the sidebar docks to the left edge, top to bottom, and the
+   map and bars move over to the space beside it, so the selected place is
+   never underneath. */
+@media (min-width: 720px) {
+  :root { --side: 320px; }
+  .info {
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--side);
+    max-height: none;
+    border-radius: 0;
+    border-width: 0 1px 0 0;
+    padding: max(14px, env(safe-area-inset-top)) var(--pad)
+      max(var(--pad), env(safe-area-inset-bottom)) max(var(--pad), env(safe-area-inset-left));
+  }
+  .info .panel-head { min-height: 44px; margin-bottom: 10px; }
+  /* The map itself stays full size and eases its center over (map.js). */
+  body:has(.info:not([hidden])) .bar { left: var(--side); }
+}
+
 /* phones */
 
 @media (max-width: 560px) {
   :root { --pad: 16px; }
 
-  .selected { font-size: 18px; }
+  .info {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 45dvh;
+    border-radius: 12px 12px 0 0;
+    border-width: 1px 0 0;
+    padding: 8px max(var(--pad), env(safe-area-inset-right))
+      max(var(--pad), env(safe-area-inset-bottom))
+      max(var(--pad), env(safe-area-inset-left));
+  }
+  /* A smaller flag, so the sheet leaves room for the map. */
+  .flag {
+    --flag-h: 72px;
+    justify-content: flex-start;
+    margin: 4px 0 10px;
+  }
+  .info h2 { font-size: 20px; }
 
   .scrim {
     display: block;
@@ -369,6 +502,11 @@ button:focus-visible, input:focus-visible {
     inset: 0;
     background: rgb(0 0 0 / 0.4);
     z-index: 9;
+    transition: opacity var(--dur) var(--ease), display var(--dur) allow-discrete;
+  }
+  .scrim[hidden] { display: none; opacity: 0; }
+  @starting-style {
+    .scrim:not([hidden]) { opacity: 0; }
   }
 
   .panel {
@@ -382,7 +520,18 @@ button:focus-visible, input:focus-visible {
     padding: 18px max(var(--pad), env(safe-area-inset-right))
       calc(max(var(--pad), env(safe-area-inset-bottom)) + 8px)
       max(var(--pad), env(safe-area-inset-left));
-    animation: sheet 180ms ease-out;
+    transition-duration: var(--dur);
+  }
+  /* Sheets rise from the bottom edge and sink back. */
+  .panel[hidden], .info[hidden] {
+    opacity: 1;
+    transform: translateY(100%);
+  }
+  @starting-style {
+    .panel:not([hidden]), .info:not([hidden]) {
+      opacity: 1;
+      transform: translateY(100%);
+    }
   }
   .swatches { gap: 14px; }
   .countries {
@@ -396,10 +545,6 @@ button:focus-visible, input:focus-visible {
   .custom input { width: 34px; height: 34px; }
 }
 
-@keyframes sheet {
-  from { transform: translateY(100%); }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  #map, .panel { transition: none; animation: none; }
+  #map, .bar, .panel, .info, .scrim { transition: none; }
 }

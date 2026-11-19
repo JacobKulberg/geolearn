@@ -1,4 +1,5 @@
 import {
+  geoArea,
   geoContains,
   geoDistance,
   geoInterpolate,
@@ -38,6 +39,8 @@ const DOT_HIT_TOUCH = 28;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
 const mercY = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * RAD) / 2));
+// Matches --ease and --dur in style.css, so the map moves with the sidebar.
+const INSET_MS = 340;
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 // Runs fn when the browser is idle (or soon, where requestIdleCallback is
@@ -114,6 +117,13 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   let mode = initialMode;
   let w = 0;
   let h = 0;
+  // Pixels on the left covered by the docked info sidebar. The map centers
+  // itself in the rest, and the inset eases along with the sidebar.
+  let inset = 0;
+  let insetTarget = 0;
+  let insetAnim = null;
+  const viewW = () => w - inset;
+  const midX = () => inset + viewW() / 2;
   let dpr = 1;
   let colors;
 
@@ -134,7 +144,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   // ---------- geometry ----------
 
   // Phones get a globe that nearly fills the width; desktops leave more air.
-  const globeRadius = () => (Math.min(w, h) / 2) * (w < 560 ? 0.94 : 0.86);
+  const radiusFor = (vw) => (Math.min(vw, h) / 2) * (vw < 560 ? 0.94 : 0.86);
+  const globeRadius = () => radiusFor(viewW());
   // At k = 1 the cropped latitude band exactly fills the screen height; the
   // map repeats horizontally, so width never constrains it.
   const flatBase = () => h / (mercY(LAT_TOP) - mercY(LAT_BOTTOM));
@@ -148,7 +159,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     const s = flatBase() * flat.k;
     const W = 2 * Math.PI * s;
     if (!(W > 0)) return;
-    flat.cx = w / 2 + ((((flat.cx - w / 2 + W / 2) % W) + W) % W) - W / 2;
+    flat.cx = midX() + ((((flat.cx - midX() + W / 2) % W) + W) % W) - W / 2;
     const top = s * mercY(LAT_TOP);
     const bot = s * mercY(LAT_BOTTOM);
     flat.cy = top - bot <= h ? h / 2 + (top + bot) / 2 : clamp(flat.cy, h + bot, top);
@@ -156,7 +167,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
   function centerFlatOn([lon, lat]) {
     const s = flatBase() * flat.k;
-    flat.cx = w / 2 - s * wrapLon(lon) * RAD;
+    flat.cx = midX() - s * wrapLon(lon) * RAD;
     flat.cy = h / 2 + s * mercY(clamp(lat, -80, 80));
     clampFlat();
   }
@@ -165,14 +176,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     if (mode === 'globe') {
       return ortho
         .scale(globeRadius() * globe.k)
-        .translate([w / 2, h / 2])
+        .translate([midX(), h / 2])
         .rotate([globe.rot[0], globe.rot[1], 0]);
     }
     return merc.scale(flatBase() * flat.k).translate([flat.cx, flat.cy]);
   }
 
   function screenCenter() {
-    const p = projection().invert([w / 2, h / 2]);
+    const p = projection().invert([midX(), h / 2]);
     return p && Number.isFinite(p[0]) ? [wrapLon(p[0]), p[1]] : null;
   }
 
@@ -190,7 +201,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   function renderGlobe() {
     const r = globeRadius() * globe.k;
     const globeRenderer = getGlobe();
-    globeRenderer.project(-globe.rot[0], -globe.rot[1], r, w / 2, h / 2);
+    globeRenderer.project(-globe.rot[0], -globe.rot[1], r, midX(), h / 2);
 
     ctx.beginPath();
     globeRenderer.strokeGraticule(ctx);
@@ -199,7 +210,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2, r, 0, 2 * Math.PI);
+    ctx.arc(midX(), h / 2, r, 0, 2 * Math.PI);
     ctx.strokeStyle = colors.edge;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -365,6 +376,11 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       globe.rot[0] += dt * 0.005;
       needsRender = active = true;
     }
+    // Before the fly-to, which centers on midX().
+    if (insetAnim) {
+      if (insetAnim(now)) insetAnim = null;
+      needsRender = active = true;
+    }
     if (anim) {
       if (anim(now)) anim = null;
       needsRender = active = true;
@@ -440,41 +456,114 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     invalidate();
   }
 
-  function flyTo([lon, lat]) {
+  // How far the main landmass of c reaches from its focus point: as an angle
+  // (globe), and as half-spans in radians of longitude and Mercator y (flat).
+  // Only the polygon around the focus counts, so France fits metropolitan
+  // France rather than everything out to Réunion.
+  function extentOf(c) {
+    if (c.extent) return c.extent;
+    const g = c.f.geometry;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
+    let main = polys[0];
+    let max = -1;
+    for (const coordinates of polys) {
+      const a = geoArea({ type: 'Polygon', coordinates });
+      if (a > max) [max, main] = [a, coordinates];
+    }
+    const [fl, fp] = c.focus;
+    const fy = mercY(clamp(fp, -85, 85));
+    let ang = 0;
+    let dx = 0;
+    let dy = 0;
+    for (const p of main[0]) {
+      ang = Math.max(ang, geoDistance(c.focus, p));
+      dx = Math.max(dx, Math.abs(wrapLon(p[0] - fl)) * RAD);
+      dy = Math.max(dy, Math.abs(mercY(clamp(p[1], -85, 85)) - fy));
+    }
+    return (c.extent = { ang, dx, dy });
+  }
+
+  // The zoom at which c fits comfortably in the view the map is settling
+  // into. Never below the default zoom, which already shows a whole hemisphere
+  // or the whole map.
+  function fitK(c) {
+    const vw = w - insetTarget;
+    const { ang, dx, dy } = extentOf(c);
+    if (mode === 'globe') {
+      const room = (Math.min(vw, h) / 2) * 0.8;
+      return Math.max(1, room / (radiusFor(vw) * Math.sin(Math.min(ang, Math.PI / 2))));
+    }
+    const base = flatBase();
+    return Math.max(flatMinK(), Math.min((vw * 0.8) / (2 * base * dx), (h * 0.8) / (2 * base * dy)));
+  }
+
+  // Centers on c and, if it is zoomed in too far to show the whole country,
+  // zooms out until it fits. It never zooms in: small countries stay small.
+  function flyTo(c) {
+    const [lon, lat] = c.focus;
+    const k0 = currentK();
+    const k1 = Math.min(k0, fitK(c));
+    // Zoom on a log scale, so every halving takes the same time.
+    const zoomAt = (e) => k0 * Math.pow(k1 / k0, e);
+    const zoomDur = 500 + 260 * Math.log(k0 / k1);
     let t0 = 0;
     if (mode === 'globe') {
       const from = [-globe.rot[0], -globe.rot[1]];
       const to = [lon, lat];
       const interp = geoInterpolate(from, to);
-      const dur = reducedMotion ? 1 : 450 + geoDistance(from, to) * 320;
-      anim = (now) => {
-        t0 ||= now;
-        const t = Math.min(1, (now - t0) / dur);
-        const [l, p] = interp(easeInOut(t));
-        globe.rot = [-l, clamp(-p, -89, 89)];
-        return t >= 1;
-      };
-    } else {
-      const sx = flat.cx;
-      const sy = flat.cy;
-      centerFlatOn([lon, lat]);
-      // Fly to whichever copy of the target is closest.
-      const W = worldWidth();
-      const tx = flat.cx + Math.round((sx - flat.cx) / W) * W;
-      const ty = flat.cy;
-      flat.cx = sx;
-      flat.cy = sy;
-      const dur = reducedMotion ? 1 : 500;
+      const dur = reducedMotion ? 1 : Math.min(1400, Math.max(450 + geoDistance(from, to) * 320, zoomDur));
       anim = (now) => {
         t0 ||= now;
         const t = Math.min(1, (now - t0) / dur);
         const e = easeInOut(t);
-        flat.cx = sx + (tx - sx) * e;
-        flat.cy = sy + (ty - sy) * e;
-        if (t >= 1) clampFlat();
+        const [l, p] = interp(e);
+        globe.rot = [-l, clamp(-p, -89, 89)];
+        globe.k = zoomAt(e);
+        return t >= 1;
+      };
+    } else {
+      // Animate the center in degrees, not pixels, so the view easing over for
+      // the sidebar mid-flight still lands on the target.
+      const [sl, sp] = screenCenter() ?? [lon, lat];
+      // The short way round, i.e. to whichever copy of the target is closest.
+      const dl = ((((lon - sl + 180) % 360) + 360) % 360) - 180;
+      const dur = reducedMotion ? 1 : Math.min(1400, Math.max(550, zoomDur));
+      anim = (now) => {
+        t0 ||= now;
+        const t = Math.min(1, (now - t0) / dur);
+        const e = easeInOut(t);
+        flat.k = zoomAt(e);
+        centerFlatOn([sl + dl * e, sp + (lat - sp) * e]);
         return t >= 1;
       };
     }
+    schedule();
+  }
+
+  // Eases the map over to make room for the docked sidebar (or back).
+  function setInset(px, { animate = true } = {}) {
+    if (px === insetTarget) return;
+    insetTarget = px;
+    const from = inset;
+    const step = (v) => {
+      // The flat map keeps the same place in the middle of the view.
+      if (mode === 'flat') flat.cx += (v - inset) / 2;
+      inset = v;
+      if (mode === 'flat') clampFlat();
+    };
+    if (!animate || reducedMotion) {
+      insetAnim = null;
+      step(px);
+      invalidate();
+      return;
+    }
+    let t0 = 0;
+    insetAnim = (now) => {
+      t0 ||= now;
+      const t = Math.min(1, (now - t0) / INSET_MS);
+      step(from + (px - from) * easeInOut(t));
+      return t >= 1;
+    };
     schedule();
   }
 
@@ -491,7 +580,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     const dot = dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
     if (dot) return dot;
     const proj = projection();
-    if (mode === 'globe' && Math.hypot(x - w / 2, y - h / 2) > proj.scale()) return null;
+    if (mode === 'globe' && Math.hypot(x - midX(), y - h / 2) > proj.scale()) return null;
     let p = proj.invert([x, y]);
     if (!p || !Number.isFinite(p[0])) return null;
     p = [wrapLon(p[0]), p[1]];
@@ -512,7 +601,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   function select(c, { focus = true } = {}) {
     selected = c;
     onSelect?.(c?.name ?? null, !!c?.disputed, c?.of);
-    if (c && focus) flyTo(c.focus);
+    if (c && focus) flyTo(c);
     invalidate();
   }
 
@@ -719,6 +808,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   return {
     setAccent,
     setMode,
+    setInset,
     clearSelection: () => select(null),
     list: () => countries.map(({ name, disputed, of, other }) => ({ name, disputed, of, other })),
     selectByName(name) {

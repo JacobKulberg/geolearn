@@ -5,6 +5,10 @@ import { CONTINENTS, placeOf, regionsOf } from './regions.js';
 // The map data ships as its own file (not inside the JS bundle) so it stays
 // cached across app releases; the build preloads it from index.html.
 import dataUrl from './data/world.json?url';
+import INFO from './data/info.json';
+// Every flag in one file, preloaded at low priority from index.html, so a flag
+// shows the moment a place is picked.
+import flagsUrl from './data/flags.json?url';
 
 const topoReady = fetch(dataUrl).then((r) => {
   if (!r.ok) throw new Error(`map data: HTTP ${r.status}`);
@@ -15,7 +19,13 @@ const $ = (sel) => document.querySelector(sel);
 
 const canvas = $('#map');
 const hoverLabel = $('#hover-label');
-const selectedEl = $('#selected');
+const info = $('#info');
+const infoKind = $('#info-kind');
+const infoFlagBox = $('#info-flag-box');
+const infoFlag = $('#info-flag');
+const infoName = $('#info-name');
+const infoOfficial = $('#info-official');
+const infoFacts = $('#info-facts');
 const toggleButtons = document.querySelectorAll('.toggle button');
 const settingsBtn = $('#settings-btn');
 const panel = $('#settings');
@@ -36,11 +46,34 @@ let selectedName = null; // mirrored from the map, for the list highlight
 
 const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRESETS[0].hex;
 
+// Flags as object URLs, made the first time each is needed.
+let flagSvgs = null;
+const flagsReady = (async () => {
+  const r = await fetch(flagsUrl);
+  if (!r.ok) throw new Error(`flags: HTTP ${r.status}`);
+  flagSvgs = await r.json();
+})();
+flagsReady.catch(() => {}); // places still show, just without flags
+const flagUrls = new Map();
+function flagUrl(code) {
+  if (!flagSvgs?.[code]) return null;
+  if (!flagUrls.has(code)) {
+    const url = URL.createObjectURL(new Blob([flagSvgs[code]], { type: 'image/svg+xml' }));
+    flagUrls.set(code, url);
+    // Decode ahead of time, so swapping the sidebar's image is instant.
+    Object.assign(new Image(), { src: url }).decode().catch(() => {});
+  }
+  return flagUrls.get(code);
+}
+// Hovering a place gets its flag ready before the click.
+const warmFlag = (name) => name && INFO[name] && flagUrl(INFO[name].flag);
+
 const map = createMap(canvas, {
   topo: await topoReady,
   mode: settings.get('mode') === 'flat' ? 'flat' : 'globe',
   accent: startAccent,
   onHover(name, x, y, of) {
+    warmFlag(name);
     if (!name) {
       hoverLabel.hidden = true;
       return;
@@ -54,10 +87,8 @@ const map = createMap(canvas, {
     const top = y + 18 + r.height > innerHeight ? y - 10 - r.height : y + 18;
     hoverLabel.style.transform = `translate(${left}px, ${top}px)`;
   },
-  onSelect(name, disputed, of) {
-    // Above the name: "Disputed", or for a territory the country it belongs to.
-    const tag = disputed ? 'Disputed' : of;
-    selectedEl.replaceChildren(...(tag ? [Object.assign(document.createElement('small'), { textContent: tag })] : []), name ?? '');
+  onSelect(name) {
+    showInfo(name);
     markSelected(name);
   },
 });
@@ -279,6 +310,98 @@ function markSelected(name) {
 
 renderChips();
 renderList();
+
+// ---------- info sidebar ----------
+
+const byName = new Map(entries.map((c) => [c.name, c]));
+const areaFormat = (km2) =>
+  `${km2.toLocaleString('en', { maximumFractionDigits: km2 < 10 ? 2 : 0 })} km²`;
+
+// A button that selects another place on the map (a neighbour, the owner).
+function placeLink(name) {
+  const b = document.createElement('button');
+  b.className = 'place';
+  b.textContent = name;
+  b.addEventListener('click', () => map.selectByName(name));
+  return b;
+}
+
+// Width the docked sidebar covers: --side is only set on screens wide enough
+// to dock it, and 0 otherwise (floating card, phone sheet).
+const docked = matchMedia('(min-width: 720px)');
+const sideWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--side')) || 0;
+const syncInset = (animate) => map.setInset(info.hidden ? 0 : sideWidth(), { animate });
+docked.addEventListener('change', () => syncInset(false));
+
+const ease = getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() || 'ease-in-out';
+
+function showInfo(name) {
+  const c = name && byName.get(name);
+  const wasOpen = !info.hidden;
+  // On close the old content stays, so it slides out with the panel.
+  info.hidden = !c;
+  syncInset(true);
+  if (!c) return;
+  const facts = INFO[name];
+  // Switching places in an open sidebar fades the new content in.
+  if (wasOpen && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    for (const el of info.children) el.animate({ opacity: [0, 1] }, { duration: 220, easing: ease });
+  }
+
+  infoKind.textContent = c.disputed ? 'Disputed' : c.of ? 'Territory' : c.other ? 'Continent' : 'Country';
+  infoName.textContent = name;
+  const official = facts?.official;
+  infoOfficial.hidden = !official || official === name;
+  infoOfficial.textContent = official ?? '';
+  showFlag(name, facts);
+
+  const rows = [
+    ['Belongs to', c.of && placeLink(c.of)],
+    ['Continent', c.other ? name : c.continent],
+    ['Region', c.region],
+    [facts?.capital.length > 1 ? 'Capitals' : 'Capital', facts?.capital.join(', ')],
+    ['Area', facts?.area && areaFormat(facts.area)],
+    [facts?.languages.length > 1 ? 'Languages' : 'Language', facts?.languages.join(', ')],
+    [facts?.currencies.length > 1 ? 'Currencies' : 'Currency', facts?.currencies.join(', ')],
+    ['Borders', facts?.borders.length && facts.borders.flatMap((n, i) => [...(i ? [', '] : []), placeLink(n)])],
+  ];
+  infoFacts.replaceChildren(
+    ...rows
+      .filter(([, v]) => v)
+      .flatMap(([label, v]) => [
+        Object.assign(document.createElement('dt'), { textContent: label }),
+        (() => {
+          const dd = document.createElement('dd');
+          dd.append(...[v].flat());
+          return dd;
+        })(),
+      ]),
+  );
+  info.scrollTop = 0;
+}
+
+// The flag keeps its own proportions (Nepal, Qatar); CSS sizes it from --r.
+function showFlag(name, facts) {
+  infoFlagBox.hidden = !facts;
+  if (!facts) return;
+  infoFlagBox.style.setProperty('--r', facts.ratio);
+  infoFlag.alt = `Flag of ${name}`;
+  const url = flagUrl(facts.flag);
+  if (url) infoFlag.src = url;
+  else {
+    // Only before flags.json has arrived: keep the space, fill it when it does.
+    infoFlag.removeAttribute('src');
+    flagsReady.then(() => {
+      if (selectedName === name) infoFlag.src = flagUrl(facts.flag) ?? '';
+    }, () => (infoFlagBox.hidden = true));
+  }
+  // Neighbours are likely next.
+  for (const b of facts.borders) warmFlag(b);
+}
+
+countryList.addEventListener('pointerover', (e) => warmFlag(e.target.closest('button[data-name]')?.dataset.name));
+
+$('#info-close').addEventListener('click', () => map.clearSelection());
 
 // ---------- offline cache ----------
 
