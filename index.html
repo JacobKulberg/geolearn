@@ -9,15 +9,21 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <!-- Before anything paints: / is the home page (the intro), /globe/ the globe. -->
+    <script>document.body.classList.toggle('intro', !location.pathname.endsWith('/globe/'))</script>
     <canvas id="map" aria-label="World map"></canvas>
 
     <header class="bar top">
-      <span class="wordmark">geolearn</span>
+      <a class="wordmark" id="home-link" href="/">geolearn</a>
       <nav class="actions">
         <button class="link" id="countries-btn" aria-expanded="false" aria-controls="countries">countries</button>
         <button class="link" id="settings-btn" aria-expanded="false" aria-controls="settings">settings</button>
       </nav>
     </header>
+
+    <section class="welcome" aria-label="Welcome">
+      <a href="/globe/" id="enter">Open the globe</a>
+    </section>
 
     <div class="scrim" id="scrim" hidden></div>
     <section id="settings" class="panel" hidden aria-label="Settings">

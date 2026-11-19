@@ -47,6 +47,15 @@ const countryEmpty = $('#country-empty');
 const phone = matchMedia('(max-width: 560px)');
 let selectedName = null; // mirrored from the map, for the list highlight
 
+const savedMode = () => (settings.get('mode') === 'flat' ? 'flat' : 'globe');
+// The home page (/) is this same page in its intro state: the globe small,
+// spinning and out of reach, with the controls hidden. /globe/ opens it.
+// index.html sets the class before first paint.
+const inIntro = () => document.body.classList.contains('intro');
+const atHome = () => !location.pathname.endsWith('/globe/');
+const homeUrl = import.meta.env.BASE_URL;
+const globeUrl = `${homeUrl}globe/`;
+
 const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRESETS[0].hex;
 
 // Flags as object URLs, made the first time each is needed.
@@ -73,8 +82,9 @@ const warmFlag = (name) => name && INFO[name] && flagUrl(INFO[name].flag);
 
 const map = createMap(canvas, {
   topo: await topoReady,
-  mode: settings.get('mode') === 'flat' ? 'flat' : 'globe',
+  mode: inIntro() ? 'globe' : savedMode(),
   accent: startAccent,
+  intro: inIntro(),
   onHover(name, x, y, of) {
     warmFlag(name);
     if (!name) {
@@ -135,7 +145,8 @@ $('#reset-btn').addEventListener('click', () => settings.reset());
 
 function applyMode(mode, animate) {
   for (const b of toggleButtons) b.setAttribute('aria-checked', String(b.dataset.mode === mode));
-  map.setMode(mode, { animate });
+  // The home page is always the globe; the saved mode applies once it opens.
+  if (!inIntro()) map.setMode(mode, { animate });
 }
 
 for (const b of toggleButtons) {
@@ -148,7 +159,7 @@ settings.subscribe((key, value) => {
 });
 
 applyAccent(startAccent);
-applyMode(settings.get('mode') === 'flat' ? 'flat' : 'globe', false);
+applyMode(savedMode(), false);
 
 // ---------- panels ----------
 
@@ -435,6 +446,40 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   // Registered after the map is up, so it never competes with first paint.
   navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
 }
+
+// ---------- home page ----------
+
+function setIntro(on) {
+  if (on === inIntro()) return;
+  document.body.classList.toggle('intro', on);
+  if (on) {
+    openPanel(null);
+    map.clearSelection();
+    hoverLabel.hidden = true;
+    map.setIntro(true);
+  } else if (savedMode() === 'flat') {
+    // Mercator can't grow out of a little globe: cross-fade straight to it.
+    map.setIntro(false, { animate: false });
+    map.setMode('flat');
+  } else {
+    map.setIntro(false);
+  }
+}
+
+// Same page, so both links just change the URL and animate between states.
+function linkTo(el, url, on) {
+  el.href = url;
+  el.addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    if (on === inIntro()) return;
+    history.pushState(null, '', url);
+    setIntro(on);
+  });
+}
+linkTo($('#enter'), globeUrl, false);
+linkTo($('#home-link'), homeUrl, true);
+addEventListener('popstate', () => setIntro(atHome()));
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;

@@ -87,7 +87,12 @@ button:focus-visible, input:focus-visible {
   font-size: 13px;
   letter-spacing: 0.02em;
   color: var(--muted);
-  pointer-events: none;
+  text-decoration: none;
+}
+a.wordmark:hover { color: var(--fg); }
+a:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 3px;
 }
 
 .link {
@@ -549,6 +554,60 @@ button:focus-visible, input:focus-visible {
   .custom input { width: 34px; height: 34px; }
 }
 
+/* home page: the globe small and spinning, the controls tucked away until
+   it's opened. map.js grows and shrinks the globe; this fades the UI. */
+
+/* Centered just under the small globe. --intro-r is its radius, from map.js:
+   radiusFor() at INTRO_K (0.3), i.e. 0.86 (desktop) or 0.94 (phones) of half
+   the smaller side, times 0.3. */
+.welcome {
+  --intro-r: calc(min(100vw, 100dvh) * 0.129);
+  position: fixed;
+  left: 50%;
+  top: calc(50dvh + var(--intro-r) + 36px);
+  transform: translateX(-50%);
+  /* Going home, wait until the globe has shrunk out of the way (map.js
+     INTRO_MS is 1100ms) before fading in; it leaves straight away. */
+  transition: opacity var(--dur) var(--ease) 950ms, visibility 0s 950ms;
+}
+#enter {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 0 28px;
+  font: 500 15px var(--mono);
+  color: var(--bg);
+  background: var(--accent);
+  border-radius: 8px;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+#enter:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
+#enter:active { transform: scale(0.97); }
+#enter:focus-visible { outline-offset: 4px; }
+
+/* Fade in once the globe has mostly grown; out straight away. */
+.actions, .toggle {
+  transition: opacity var(--dur) var(--ease) 600ms, visibility 0s 600ms;
+}
+body:not(.intro) .welcome,
+.intro .actions,
+.intro .toggle,
+.intro .hover-label {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur) var(--ease), visibility 0s var(--dur);
+}
+.intro #map {
+  pointer-events: none;
+  cursor: default;
+}
+
+@media (max-width: 560px) {
+  .welcome { --intro-r: calc(min(100vw, 100dvh) * 0.141); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  #map, .bar, .panel, .info, .scrim { transition: none; }
+  #map, .bar, .panel, .info, .scrim, .welcome, #enter, .actions, .toggle { transition: none; }
 }

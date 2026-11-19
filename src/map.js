@@ -14,6 +14,8 @@ import { createFlatPaths } from './flat.js';
 import { hatchAreas } from './hatch.js';
 
 export const BG = '#101211';
+// Idle spin, in degrees of longitude per millisecond.
+export const SPIN = 0.005;
 
 // Border width in CSS pixels. Constant at every zoom level so lines don't
 // shimmer or change weight while scaling.
@@ -64,6 +66,14 @@ const LINE_DELAY = 130;
 const LINE_MS = 900;
 const STAR_R = 7;
 
+// The home page shows the globe at this zoom, spinning; opening it grows the
+// globe to full size over INTRO_MS (and shrinks it back on the way home).
+const INTRO_K = 0.3;
+const INTRO_MS = 1100;
+// Island dots grow in between INTRO_K and this zoom, so the tiny globe isn't
+// covered in them.
+const DOTS_FULL_K = 0.6;
+
 // Runs fn when the browser is idle (or soon, where requestIdleCallback is
 // missing), so optional setup never delays the first frame.
 const whenIdle = (fn) =>
@@ -74,7 +84,8 @@ function inBounds([[w, s], [e, n]], [lon, lat]) {
   return w <= e ? lon >= w && lon <= e : lon >= w || lon <= e;
 }
 
-export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, onHover, onSelect }) {
+// `intro` starts on the home page's small spinning globe (see setIntro).
+export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, intro = false, onHover, onSelect }) {
   const ctx = canvas.getContext('2d');
   const labelFont = `600 12px ${getComputedStyle(document.documentElement).getPropertyValue('--font').trim() || 'sans-serif'}`;
   // Bounds and focus points are precomputed by build-data; GeoJSON features
@@ -149,7 +160,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   let dpr = 1;
   let colors;
 
-  const globe = { rot: [-12, -28], k: 1 };
+  const globe = { rot: [-12, -28], k: intro ? INTRO_K : 1 };
   const flat = { cx: 0, cy: 0, k: 1 };
   let flatReady = false;
 
@@ -163,6 +174,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   let reveal = null;
 
   let spinning = !reducedMotion;
+  // The zoom the intro animation is heading for, while it runs.
+  let introTarget = null;
   let anim = null;
   // How far along the current fly-to is, 0 to 1.
   let flight = 1;
@@ -569,12 +582,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   }
 
   function drawDots(dots) {
-    ctx.lineWidth = 1.5;
+    const scale = mode === 'globe' ? smoothstep(INTRO_K, DOTS_FULL_K, globe.k) : 1;
+    if (!scale) return;
+    ctx.lineWidth = 1.5 * scale;
     ctx.strokeStyle = BG;
     for (const [c, x, y] of dots) {
       const lit = c === selected ? colors.selected : c === hover ? colors.hover : null;
       ctx.beginPath();
-      ctx.arc(x, y, lit ? DOT_R + 1 : DOT_R, 0, 2 * Math.PI);
+      ctx.arc(x, y, (lit ? DOT_R + 1 : DOT_R) * scale, 0, 2 * Math.PI);
       ctx.fillStyle = lit ?? colors.accent;
       ctx.fill();
       ctx.stroke();
@@ -608,7 +623,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     let active = false;
 
     if (spinning && mode === 'globe' && !pointers.size) {
-      globe.rot[0] += dt * 0.005;
+      globe.rot[0] += dt * SPIN;
       needsRender = active = true;
     }
     // Before the fly-to, which centers on midX().
@@ -760,7 +775,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   function flyTo(c) {
     const [lon, lat] = c.focus;
     const k0 = currentK();
-    const k1 = Math.min(k0, fitK(c));
+    // Picked while the globe is still growing from the home page: aim for the
+    // size it was growing to, not the size it has reached so far.
+    const k1 = Math.min(mode === 'globe' ? (introTarget ?? k0) : k0, fitK(c));
+    introTarget = null;
     // Zoom on a log scale, so every halving takes the same time.
     const zoomAt = (e) => k0 * Math.pow(k1 / k0, e);
     const zoomDur = 500 + 260 * Math.log(k0 / k1);
@@ -823,6 +841,38 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       t0 ||= now;
       const t = Math.min(1, (now - t0) / INSET_MS);
       step(from + (px - from) * easeInOut(t));
+      return t >= 1;
+    };
+    schedule();
+  }
+
+  // Shrinks the globe to the home page's size (on) or grows it back to full
+  // size (off), spinning all the while. The caller clears the selection and
+  // blocks input while it's on.
+  function setIntro(on, { animate = true } = {}) {
+    if (on === intro) return;
+    intro = on;
+    hover = null;
+    inertia = null;
+    if (on && mode === 'flat') setMode('globe', { animate: false });
+    spinning = !reducedMotion;
+    const k0 = globe.k;
+    const k1 = on ? INTRO_K : 1;
+    if (!animate || reducedMotion) {
+      anim = null;
+      introTarget = null;
+      globe.k = k1;
+      invalidate();
+      return;
+    }
+    let t0 = 0;
+    introTarget = k1;
+    anim = (now) => {
+      t0 ||= now;
+      const t = Math.min(1, (now - t0) / INTRO_MS);
+      // On a log scale, like the fly-to zoom, so the growth looks even.
+      globe.k = k0 * Math.pow(k1 / k0, easeInOut(t));
+      if (t >= 1) introTarget = null;
       return t >= 1;
     };
     schedule();
@@ -906,8 +956,12 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     gesture = { start: p, last: p, t0: t, lastT: t, moved, vx: 0, vy: 0 };
   }
 
+  // No dragging or zooming on the home page's globe, nor while it grows.
+  const introBusy = () => intro || introTarget !== null;
+
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (introBusy()) return;
     canvas.setPointerCapture(e.pointerId);
     const p = local(e);
     pointers.set(e.pointerId, p);
@@ -1010,6 +1064,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     'wheel',
     (e) => {
       e.preventDefault();
+      if (introBusy()) return;
       stopMotion();
       // Sideways trackpad scrolls (and shift+wheel) pan the map horizontally.
       // Go by the dominant axis so a slightly diagonal swipe doesn't also zoom.
@@ -1097,6 +1152,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     setAccent,
     setMode,
     setInset,
+    setIntro,
     clearSelection: () => select(null),
     // Province lines and capitals (admin.json); a selection made before they
     // arrived reveals them now.

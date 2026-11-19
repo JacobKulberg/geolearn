@@ -2,30 +2,41 @@
 //
 // - Built assets (/assets/*) have content hashes in their names, so they never
 //   change: served cache-first.
-// - The page itself is served from cache immediately and refreshed in the
-//   background (stale-while-revalidate). A new deploy therefore shows up on
-//   the visit after it is fetched.
-// - Whenever a fresh page arrives, cached assets referenced by neither it nor
-//   the page just served from cache are deleted, so old versions don't pile up
-//   but the page currently loading never loses its files.
+// - The pages (home and /globe/) are served from cache immediately and
+//   refreshed in the background (stale-while-revalidate). A new deploy
+//   therefore shows up on the visit after it is fetched.
+// - Whenever a fresh page arrives, cached assets referenced by none of the
+//   cached pages nor the page just served from cache are deleted, so old
+//   versions don't pile up but the page currently loading never loses its
+//   files.
 
 const CACHE = 'geolearn';
 const scope = new URL(self.registration.scope);
-const PAGE = scope.href;
+const PAGES = ['', 'globe/'].map((p) => new URL(p, scope).href);
+
+// The cache key for a navigation, or null for anything that isn't one of the
+// pages (including /globe without its slash, which the server redirects).
+function pageFor(href) {
+  const url = new URL(href);
+  url.search = '';
+  url.hash = '';
+  return PAGES.includes(url.href) ? url.href : null;
+}
 
 const assetUrls = (html) =>
   [...html.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)].map((m) => new URL(m[1], scope).href);
 
-async function storePage(cache, res) {
+async function storePage(cache, page, res) {
   const html = await res.clone().text();
-  await cache.put(PAGE, res);
+  await cache.put(page, res);
   return html;
 }
 
-async function prune(cache, ...pages) {
-  const keep = new Set(pages.flatMap(assetUrls));
+async function prune(cache, ...extra) {
+  const pages = await Promise.all(PAGES.map(async (p) => (await cache.match(p))?.text() ?? ''));
+  const keep = new Set([...pages, ...extra].flatMap(assetUrls));
   for (const req of await cache.keys()) {
-    if (req.url !== PAGE && !keep.has(req.url)) await cache.delete(req);
+    if (!PAGES.includes(req.url) && !keep.has(req.url)) await cache.delete(req);
   }
 }
 
@@ -33,11 +44,13 @@ self.addEventListener('install', (e) => {
   e.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      const res = await fetch(PAGE, { cache: 'no-cache' });
-      if (!res.ok) return;
-      const html = await storePage(cache, res);
-      await cache.addAll(assetUrls(html));
-      await prune(cache, html);
+      for (const page of PAGES) {
+        const res = await fetch(page, { cache: 'no-cache' });
+        if (!res.ok) continue;
+        const html = await storePage(cache, page, res);
+        await cache.addAll(assetUrls(html));
+      }
+      await prune(cache);
       await self.skipWaiting();
     })(),
   );
@@ -52,17 +65,19 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
 
   if (req.mode === 'navigate') {
+    const page = pageFor(req.url);
+    if (!page) return;
     e.respondWith(
       (async () => {
         const cache = await caches.open(CACHE);
-        const cached = await cache.match(PAGE);
+        const cached = await cache.match(page);
         const servedHtml = cached ? await cached.clone().text() : '';
         const fresh = fetch(req, { cache: 'no-cache' }).then(async (res) => {
-          if (res.ok && res.type === 'basic') {
-            const html = await storePage(cache, res.clone());
+          if (res.ok && res.type === 'basic' && !res.redirected) {
+            const html = await storePage(cache, page, res.clone());
             // Fetch any new assets now so the next visit is instant too.
             await cache.addAll(assetUrls(html));
-            await prune(cache, html, servedHtml);
+            await prune(cache, servedHtml);
           }
           return res;
         });
