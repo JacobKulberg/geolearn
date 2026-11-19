@@ -33,6 +33,10 @@ const TAP_SLOP = 6;
 const DOT_BELOW = 10;
 const DOT_R = 5;
 // Clicks and hovers this close to a dot's center pick it. Touch gets more room.
+// The tight radius covers the drawn dot and always wins; the wide one only
+// applies where no country shape is under the pointer (i.e. over water).
+const DOT_HIT_TIGHT = DOT_R + 3;
+const DOT_HIT_TIGHT_TOUCH = DOT_R + 7;
 const DOT_HIT = 20;
 const DOT_HIT_TOUCH = 28;
 
@@ -594,9 +598,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   // ---------- hit testing ----------
 
   function hitTest(x, y, touch = false) {
-    // Dots sit on top of everything, so they win over the shape underneath.
-    const dot = dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
+    // A pointer on the dot itself always picks it. The wider margin around a
+    // dot only counts over open water, so dots inside or beside a bigger
+    // country (Vatican, Andorra, ...) don't steal clicks from its land.
+    const dot = dotAt(x, y, touch ? DOT_HIT_TIGHT_TOUCH : DOT_HIT_TIGHT);
     if (dot) return dot;
+    return shapeAt(x, y) ?? dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
+  }
+
+  function shapeAt(x, y) {
     const proj = projection();
     if (mode === 'globe' && Math.hypot(x - midX(), y - h / 2) > proj.scale()) return null;
     let p = proj.invert([x, y]);
