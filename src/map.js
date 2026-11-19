@@ -37,6 +37,10 @@ const DOT_HIT = 20;
 const DOT_HIT_TOUCH = 28;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const smoothstep = (a, b, v) => {
+  const t = clamp((v - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const wrapLon = (lon) => ((((lon + 180) % 360) + 360) % 360) - 180;
 const mercY = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * RAD) / 2));
 // Matches --ease and --dur in style.css, so the map moves with the sidebar.
@@ -444,7 +448,21 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
   function zoomTo(k, [px, py]) {
     if (mode === 'globe') {
+      // Pull the place under the cursor back under it after the zoom. The
+      // pull fades out towards the rim, where a small cursor offset would mean
+      // a big rotation and the view would lurch or swing round.
+      let proj = projection();
+      const edge = Math.hypot(px - midX(), py - h / 2) / proj.scale();
+      const weight = 1 - smoothstep(0.7, 0.95, edge);
+      const before = weight > 0 ? proj.invert([px, py]) : null;
       globe.k = clamp(k, 0.6, 16);
+      if (before && Number.isFinite(before[0])) {
+        proj = projection();
+        const s = proj(before);
+        // Panning converts pixels to degrees evenly, with no blow-up near the
+        // poles, so it can't spin the globe the way rotating by lon/lat can.
+        if (s) pan((px - s[0]) * weight, (py - s[1]) * weight);
+      }
     } else {
       const k1 = clamp(k, flatMinK(), 40);
       const r = k1 / flat.k;
@@ -735,6 +753,13 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     (e) => {
       e.preventDefault();
       stopMotion();
+      // Sideways trackpad scrolls (and shift+wheel) pan the map horizontally.
+      // Go by the dominant axis so a slightly diagonal swipe doesn't also zoom.
+      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? w : 1;
+        pan(-e.deltaX * px, 0);
+        return;
+      }
       // Trackpad pinches arrive as ctrl+wheel with small deltas.
       const unit = e.deltaMode === 1 ? 0.05 : e.ctrlKey ? 0.01 : 0.0015;
       zoomTo(currentK() * Math.exp(-e.deltaY * unit), local(e));
