@@ -50,6 +50,19 @@ const mercY = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * RAD) / 2));
 // Matches --ease and --dur in style.css, so the map moves with the sidebar.
 const INSET_MS = 340;
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+// Overshoots a little, then settles: the capital's star pops in.
+const easeOutBack = (t) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
+
+// Selecting a place draws its state/province lines and stars its capital as
+// the map flies there. The star pops in first, then after LINE_DELAY every
+// line draws at once, each from end to end over LINE_MS.
+const STAR_MS = 420;
+// Fraction of the fly-to after which the reveal starts.
+const REVEAL_AT = 0.45;
+const LINE_DELAY = 130;
+const LINE_MS = 900;
+const STAR_R = 7;
 
 // Runs fn when the browser is idle (or soon, where requestIdleCallback is
 // missing), so optional setup never delays the first frame.
@@ -63,6 +76,7 @@ function inBounds([[w, s], [e, n]], [lon, lat]) {
 
 export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, onHover, onSelect }) {
   const ctx = canvas.getContext('2d');
+  const labelFont = `600 12px ${getComputedStyle(document.documentElement).getPropertyValue('--font').trim() || 'sans-serif'}`;
   // Bounds and focus points are precomputed by build-data; GeoJSON features
   // are only decoded for countries that actually get hit-tested.
   // Countries, then disputed areas, then territories, then other places
@@ -142,8 +156,16 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   let hover = null;
   let selected = null;
 
+  // Province lines and capitals per place (admin.json), once loaded.
+  let admin = null;
+  // The selected place's lines and capitals, prepared for drawing, and when
+  // their reveal started (null until the fly-to has landed).
+  let reveal = null;
+
   let spinning = !reducedMotion;
   let anim = null;
+  // How far along the current fly-to is, 0 to 1.
+  let flight = 1;
   let inertia = null;
   let needsRender = true;
   let raf = 0;
@@ -235,6 +257,25 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       ctx.fill();
     }
 
+    const rv = revealState();
+    if (rv?.lines.length) {
+      // Clipped to the country, so lines that run on into a disputed area or
+      // a little past the coast don't show.
+      ctx.save();
+      ctx.beginPath();
+      globeRenderer.fillCountry(ctx, rv.c.index);
+      ctx.clip();
+      ctx.beginPath();
+      const pt = globePoint(r);
+      for (const L of rv.lines) trace(L, rv.elapsed, pt);
+      ctx.strokeStyle = colors.province;
+      ctx.lineWidth = 1;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Hatch disputed areas: geographic stripes clipped to their shapes, with
     // widths in degrees so the stripes scale with the globe.
     ctx.save();
@@ -257,6 +298,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     ctx.stroke();
 
     drawDots(visibleDots());
+    if (rv) drawCapitals(rv, capitalSpots(rv));
   }
 
   function renderFlat() {
@@ -267,6 +309,11 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     if (!(W > 0)) return;
     const lit = highlights();
     const { land, borders, disputed, hatch } = flatGeometry();
+    const rv = revealState();
+    // Lines of a country across the antimeridian (Russia, Fiji) may be
+    // unwrapped onto the other side of the world from its shape, so they are
+    // also tried one world over in both directions.
+    const shifts = rv && rv.c.bounds[0][0] > rv.c.bounds[1][0] ? [-1, 0, 1] : [0];
 
     // Draw one copy of the world per period that intersects the viewport.
     // Shapes crossing the antimeridian spill up to ~20° past a copy's edge, so
@@ -284,6 +331,22 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
       for (const [c, fill] of lit) {
         ctx.fillStyle = fill;
         ctx.fill(flatPathFor(c));
+      }
+
+      if (rv?.lines.length) {
+        ctx.save();
+        ctx.clip(flatPathFor(rv.c));
+        ctx.beginPath();
+        for (const k of shifts) {
+          const off = k * 2 * Math.PI * UNIT;
+          for (const L of rv.lines) trace(L, rv.elapsed, (L, i) => [L.FX[i] + off, L.FY[i]]);
+        }
+        ctx.strokeStyle = colors.province;
+        ctx.lineWidth = 1 / s;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.restore();
       }
 
       // Same hatching as the globe; user space here is the projected map, so
@@ -306,6 +369,170 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawDots(visibleDots());
+    if (rv) drawCapitals(rv, capitalSpots(rv));
+  }
+
+  // ---------- provinces and capital ----------
+
+  // Decodes and measures the selected place's lines. Each line gets unit
+  // vectors (globe), Mercator coordinates in UNIT space (flat), its running
+  // length.
+  function prepareReveal(c) {
+    const data = admin?.[c.name];
+    if (!data) return { c, lines: [], capitals: [], t0: null };
+    const capitals = (data.capitals ?? []).map(([name, lon, lat]) => ({ name, lon, lat }));
+    const unit = (lon, lat) => {
+      const cp = Math.cos(lat * RAD);
+      return [cp * Math.cos(lon * RAD), cp * Math.sin(lon * RAD), Math.sin(lat * RAD)];
+    };
+
+    const lines = data.lines.map((enc) => {
+      const pts = [];
+      for (let i = 0, x = 0, y = 0; i < enc.length; i += 2) {
+        x += enc[i];
+        y += enc[i + 1];
+        pts.push([x / 100, y / 100]);
+      }
+      const n = pts.length;
+      const L = {
+        n,
+        X: new Float64Array(n),
+        Y: new Float64Array(n),
+        Z: new Float64Array(n),
+        FX: new Float64Array(n),
+        FY: new Float64Array(n),
+        cum: new Float64Array(n),
+      };
+      let prevLon = pts[0][0];
+      for (let i = 0; i < n; i++) {
+        let [lon, lat] = pts[i];
+        while (lon - prevLon > 180) lon -= 360;
+        while (lon - prevLon < -180) lon += 360;
+        prevLon = lon;
+        const [x, y, z] = unit(lon, lat);
+        L.X[i] = x;
+        L.Y[i] = y;
+        L.Z[i] = z;
+        L.FX[i] = lon * RAD * UNIT;
+        L.FY[i] = -mercY(clamp(lat, -89, 89)) * UNIT;
+        if (i) {
+          const dx = x - L.X[i - 1];
+          const dy = y - L.Y[i - 1];
+          const dz = z - L.Z[i - 1];
+          L.cum[i] = L.cum[i - 1] + Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+      }
+      return L;
+    });
+    return { c, lines, capitals, t0: null, end: Math.max(STAR_MS, LINE_DELAY + LINE_MS) };
+  }
+
+  // The reveal to draw this frame, with how far along it is (ms), or null.
+  function revealState() {
+    if (!reveal || reveal.t0 === null) return null;
+    reveal.elapsed = reducedMotion ? Infinity : performance.now() - reveal.t0;
+    return reveal;
+  }
+
+  // Projects vertex i of a line onto the globe, or null if it's round the back.
+  function globePoint(r) {
+    const l = -globe.rot[0] * RAD;
+    const p = -globe.rot[1] * RAD;
+    const sl = Math.sin(l);
+    const cl = Math.cos(l);
+    const sp = Math.sin(p);
+    const cp = Math.cos(p);
+    const x0 = midX();
+    const y0 = h / 2;
+    return (L, i) => {
+      const x = L.X[i];
+      const y = L.Y[i];
+      const z = L.Z[i];
+      if (cp * cl * x + cp * sl * y + sp * z <= 0) return null;
+      return [x0 + r * (-sl * x + cl * y), y0 - r * (-sp * cl * x - sp * sl * y + cp * z)];
+    };
+  }
+
+  // Adds the part of a line drawn so far to the current path.
+  function trace(L, elapsed, pt) {
+    const t = clamp((elapsed - LINE_DELAY) / LINE_MS, 0, 1);
+    if (t <= 0) return;
+    const upto = easeOut(t) * L.cum[L.n - 1];
+    let prev = null;
+    for (let i = 0; i < L.n; i++) {
+      const q = pt(L, i);
+      if (L.cum[i] > upto) {
+        if (prev && q) {
+          const f = (upto - L.cum[i - 1]) / (L.cum[i] - L.cum[i - 1]);
+          ctx.lineTo(prev[0] + (q[0] - prev[0]) * f, prev[1] + (q[1] - prev[1]) * f);
+        }
+        return;
+      }
+      if (q) {
+        if (prev) ctx.lineTo(q[0], q[1]);
+        else ctx.moveTo(q[0], q[1]);
+      }
+      prev = q;
+    }
+  }
+
+  // Screen positions of the capitals, as [capital, x, y]; on the flat map,
+  // once per world copy.
+  function capitalSpots(rv) {
+    const out = [];
+    const proj = projection();
+    const center = [-globe.rot[0], -globe.rot[1]];
+    const W = worldWidth();
+    for (const cap of rv.capitals) {
+      const at = [cap.lon, cap.lat];
+      if (mode === 'globe') {
+        if (geoDistance(at, center) > Math.PI / 2 - 0.01) continue;
+        const [x, y] = proj(at);
+        out.push([cap, x, y]);
+        continue;
+      }
+      if (!(W > 0)) continue;
+      // Wide enough a margin for the label to the right of the star.
+      let [x, y] = proj(at);
+      x -= Math.ceil((x + 200) / W) * W;
+      for (x += W; x < w + STAR_R; x += W) out.push([cap, x, y]);
+    }
+    return out;
+  }
+
+  function drawCapitals(rv, spots) {
+    const t = clamp(rv.elapsed / STAR_MS, 0, 1);
+    if (t <= 0) return;
+    const r = STAR_R * easeOutBack(t);
+    const fade = clamp((rv.elapsed - STAR_MS * 0.4) / 300, 0, 1);
+    ctx.lineJoin = 'round';
+    for (const [cap, x, y] of spots) {
+      ctx.beginPath();
+      for (let k = 0; k < 10; k++) {
+        const a = -Math.PI / 2 + (k * Math.PI) / 5;
+        const rr = k % 2 ? r * 0.45 : r;
+        ctx.lineTo(x + rr * Math.cos(a), y + rr * Math.sin(a));
+      }
+      ctx.closePath();
+      ctx.fillStyle = colors.star;
+      ctx.strokeStyle = colors.starEdge;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fill();
+
+      if (fade <= 0) continue;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.font = labelFont;
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = BG;
+      const tx = x + STAR_R + 5 - 4 * (1 - fade);
+      ctx.strokeText(cap.name, tx, y);
+      ctx.fillStyle = colors.label;
+      ctx.fillText(cap.name, tx, y);
+      ctx.restore();
+    }
   }
 
   // ---------- dots for tiny shapes ----------
@@ -391,6 +618,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     }
     if (anim) {
       if (anim(now)) anim = null;
+      needsRender = active = true;
+    }
+    // The reveal starts partway through the fly-to, once the place is nearly
+    // in view and the motion is easing out, and once the data is in.
+    if (reveal && reveal.t0 === null && (!anim || flight >= REVEAL_AT) && admin) {
+      reveal = prepareReveal(reveal.c);
+      reveal.t0 = now;
+    }
+    if (reveal?.t0 != null && !reducedMotion && now - reveal.t0 < reveal.end) {
       needsRender = active = true;
     }
     if (inertia) {
@@ -529,6 +765,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     const zoomAt = (e) => k0 * Math.pow(k1 / k0, e);
     const zoomDur = 500 + 260 * Math.log(k0 / k1);
     let t0 = 0;
+    flight = 0;
     if (mode === 'globe') {
       const from = [-globe.rot[0], -globe.rot[1]];
       const to = [lon, lat];
@@ -541,6 +778,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
         const [l, p] = interp(e);
         globe.rot = [-l, clamp(-p, -89, 89)];
         globe.k = zoomAt(e);
+        flight = t;
         return t >= 1;
       };
     } else {
@@ -556,6 +794,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
         const e = easeInOut(t);
         flat.k = zoomAt(e);
         centerFlatOn([sl + dl * e, sp + (lat - sp) * e]);
+        flight = t;
         return t >= 1;
       };
     }
@@ -606,12 +845,17 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     return shapeAt(x, y) ?? dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
   }
 
-  function shapeAt(x, y) {
+  // The [lon, lat] under a screen point, or null off the globe.
+  function geoAt(x, y) {
     const proj = projection();
     if (mode === 'globe' && Math.hypot(x - midX(), y - h / 2) > proj.scale()) return null;
-    let p = proj.invert([x, y]);
-    if (!p || !Number.isFinite(p[0])) return null;
-    p = [wrapLon(p[0]), p[1]];
+    const p = proj.invert([x, y]);
+    return p && Number.isFinite(p[0]) ? [wrapLon(p[0]), p[1]] : null;
+  }
+
+  function shapeAt(x, y) {
+    const p = geoAt(x, y);
+    if (!p) return null;
     for (const c of countries) {
       if (inBounds(c.bounds, p) && geoContains(c.f, p)) return c;
     }
@@ -627,6 +871,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   }
 
   function select(c, { focus = true } = {}) {
+    // Picking the place that's already selected keeps its lines and star as
+    // they are rather than drawing them again. Otherwise the reveal is
+    // prepared on the frame it starts, when the data is sure to be in.
+    if (c !== selected) reveal = c ? { c, t0: null } : null;
     selected = c;
     onSelect?.(c?.name ?? null, !!c?.disputed, c?.of);
     if (c && focus) flyTo(c);
@@ -804,10 +1052,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
   // ---------- public ----------
 
   function setAccent(hex) {
+    const selectedFill = mix(hex, '#ffffff', 0.72);
     colors = {
       accent: hex,
       hover: mix(hex, '#ffffff', 0.38),
-      selected: mix(hex, '#ffffff', 0.72),
+      selected: selectedFill,
+      province: mix(selectedFill, BG, 0.42),
+      star: BG,
+      starEdge: selectedFill,
+      label: '#ffffff',
       faint: rgba(hex, 0.07),
       edge: rgba(hex, 0.22),
       hatch: mix(hex, BG, 0.55),
@@ -845,6 +1098,12 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, o
     setMode,
     setInset,
     clearSelection: () => select(null),
+    // Province lines and capitals (admin.json); a selection made before they
+    // arrived reveals them now.
+    setAdmin(data) {
+      admin = data;
+      schedule();
+    },
     list: () => countries.map(({ name, disputed, of, other }) => ({ name, disputed, of, other })),
     selectByName(name) {
       const c = countries.find((x) => x.name === name);

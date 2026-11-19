@@ -9,6 +9,9 @@ import INFO from './data/info.json';
 // Every flag in one file, preloaded at low priority from index.html, so a flag
 // shows the moment a place is picked.
 import flagsUrl from './data/flags.json?url';
+// State/province lines and capitals, drawn when a place is selected; also
+// preloaded at low priority.
+import adminUrl from './data/admin.json?url';
 
 const topoReady = fetch(dataUrl).then((r) => {
   if (!r.ok) throw new Error(`map data: HTTP ${r.status}`);
@@ -92,6 +95,15 @@ const map = createMap(canvas, {
     markSelected(name);
   },
 });
+
+// Without it, selections just skip the provinces and capital.
+fetch(adminUrl)
+  .then((r) => {
+    if (!r.ok) throw new Error(`admin data: HTTP ${r.status}`);
+    return r.json();
+  })
+  .then((data) => map.setAdmin(data))
+  .catch(() => {});
 
 // ---------- accent ----------
 

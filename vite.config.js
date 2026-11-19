@@ -1,12 +1,14 @@
 import { defineConfig } from 'vite';
 
-// The map data and the flags are fetched by main.js rather than bundled.
-// Preload them from the HTML so their downloads start alongside the JS instead
-// of after it (and so the service worker sees them as the page's assets). The
-// flags come at low priority, behind everything the first paint needs.
+// The map data, flags and province lines are fetched by main.js rather than
+// bundled. Preload them from the HTML so their downloads start alongside the
+// JS instead of after it (and so the service worker sees them as the page's
+// assets). Flags and provinces come at low priority, behind everything the
+// first paint needs.
 const PRELOADS = [
   { name: 'world', priority: 'high' },
   { name: 'flags', priority: 'low' },
+  { name: 'admin', priority: 'low' },
 ];
 
 function preloadData() {

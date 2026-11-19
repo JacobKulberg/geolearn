@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "data": "node scripts/build-data.mjs && node scripts/build-info.mjs",
+    "data": "node scripts/build-data.mjs && node scripts/build-info.mjs && node scripts/build-admin.mjs",
+    "admin": "node scripts/build-admin.mjs",
     "info": "node scripts/build-info.mjs"
   },
   "dependencies": {
