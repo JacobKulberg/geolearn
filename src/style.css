@@ -137,11 +137,14 @@ button:focus-visible, input:focus-visible {
 }
 
 /* At the flag's own proportions (--r, width over height): as wide as the
-   panel, unless that would make it taller than --flag-h. */
+   panel, unless that would make it taller than --flag-h. The box is always
+   --flag-h tall, so the title below sits at the same height for every place. */
 .flag {
   --flag-h: 210px;
+  height: var(--flag-h);
   display: flex;
   justify-content: center;
+  align-items: center;
   margin: 4px 0 14px;
 }
 .flag img {
@@ -151,7 +154,8 @@ button:focus-visible, input:focus-visible {
   /* Outlines the flag's own shape, so dark edges don't vanish into the panel. */
   filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
 }
-.flag[hidden] { display: none; }
+/* No flag (continents): keep the space, so the title doesn't jump. */
+.flag[hidden] { display: flex; visibility: hidden; }
 
 .info h2 {
   margin: 0;

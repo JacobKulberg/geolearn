@@ -343,10 +343,10 @@ function showInfo(name) {
   syncInset(true);
   if (!c) return;
   const facts = INFO[name];
-  // Switching places in an open sidebar fades the new content in.
-  if (wasOpen && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    for (const el of info.children) el.animate({ opacity: [0, 1] }, { duration: 220, easing: ease });
-  }
+  // Switching places in an open sidebar crossfades: a snapshot of the old
+  // panel sits on top and fades out, revealing the new one. Whatever didn't
+  // change (the header, usually) shows no change at all.
+  if (wasOpen && !matchMedia('(prefers-reduced-motion: reduce)').matches) crossfadeInfo();
 
   infoKind.textContent = c.disputed ? 'Disputed' : c.of ? 'Territory' : c.other ? 'Continent' : 'Country';
   infoName.textContent = name;
@@ -378,6 +378,20 @@ function showInfo(name) {
       ]),
   );
   info.scrollTop = 0;
+}
+
+function crossfadeInfo() {
+  const ghost = info.cloneNode(true);
+  ghost.removeAttribute('id');
+  ghost.removeAttribute('aria-live');
+  for (const el of ghost.querySelectorAll('[id]')) el.removeAttribute('id');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.inert = true;
+  // No slide-in from @starting-style; the snapshot just sits where the panel is.
+  Object.assign(ghost.style, { transition: 'none', pointerEvents: 'none', zIndex: 6 });
+  info.after(ghost);
+  ghost.scrollTop = info.scrollTop;
+  ghost.animate({ opacity: [1, 0] }, { duration: 220, easing: ease }).finished.finally(() => ghost.remove());
 }
 
 // The flag keeps its own proportions (Nepal, Qatar); CSS sizes it from --r.
