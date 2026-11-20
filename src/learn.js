@@ -11,7 +11,7 @@ import { settings } from './settings.js';
 
 const WORLD = 'World';
 // How long a right answer stays up before the next card.
-const RIGHT_MS = 1100;
+const RIGHT_MS = 2000;
 const $ = (sel) => document.querySelector(sel);
 
 function shuffle(list) {
