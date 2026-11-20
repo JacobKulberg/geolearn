@@ -10,11 +10,16 @@
 //   populated places              capital coordinates
 //
 // Output, keyed by the display names the app uses:
-//   { lines: [[x0, y0, dx, dy, ...], ...], capitals: [[name, lon, lat], ...] }
+//   { lines: [[x0, y0, dx, dy, ...], ...], capitals: [[name, lon, lat], ...],
+//     fine: "<file>" }
 // Line coordinates are hundredths of a degree, delta-encoded after the first
-// point.
+// point. Those lines are simplified to stay small, since every place's ship
+// in one file; zoomed in, the app draws the same lines at full detail from
+// public/admin/<fine>, one file per place (named by its content hash, so it
+// never goes stale), in the same format but in units of 1e-5 degrees.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { meshArcs } from 'topojson-client';
 import { topology } from 'topojson-server';
 import { presimplify, quantile, simplify, sphericalTriangleArea } from 'topojson-simplify';
@@ -69,26 +74,36 @@ const features = admin1.features
     };
   });
 
+// topology() rewrites the features it is given, so the full-detail one below
+// gets its own copy.
+const fineFeatures = structuredClone(features);
 const topo = topology({ units: { type: 'FeatureCollection', features } }, 1e6);
 const pre = presimplify(topo, sphericalTriangleArea);
 const simple = simplify(pre, quantile(pre, keep));
 
+// Full detail: unquantized, so nothing is rounded.
+const fineTopo = topology({ units: { type: 'FeatureCollection', features: fineFeatures } });
+
 // Every arc between two units of the same place. Coastlines (a === b) and
 // international borders are already drawn by the map.
-const byPlace = new Map();
-for (const g of simple.objects.units.geometries) {
-  const place = g.properties.place;
-  if (!byPlace.has(place)) byPlace.set(place, []);
-  byPlace.get(place).push(g);
-}
+const groupByPlace = (topo) => {
+  const byPlace = new Map();
+  for (const g of topo.objects.units.geometries) {
+    const place = g.properties.place;
+    if (!byPlace.has(place)) byPlace.set(place, []);
+    byPlace.get(place).push(g);
+  }
+  return byPlace;
+};
+const byPlace = groupByPlace(simple);
 
-const toFixed = ([lon, lat]) => [Math.round(lon * 100), Math.round(lat * 100)];
-function encode(line) {
+function encode(line, scale = 100) {
   const out = [];
   let px = 0;
   let py = 0;
   for (const p of line) {
-    const [x, y] = toFixed(p);
+    const x = Math.round(p[0] * scale);
+    const y = Math.round(p[1] * scale);
     if (out.length && x === px && y === py) continue;
     out.push(out.length ? x - px : x, out.length ? y - py : y);
     px = x;
@@ -103,18 +118,37 @@ for (const [place, geoms] of byPlace) {
   const mesh = meshArcs(simple, { type: 'GeometryCollection', geometries: geoms }, (a, b) =>
     a !== b && a.properties.unit !== b.properties.unit,
   );
-  const lines = mesh.arcs.length ? merge(mesh.arcs.map(decodeArc)).map(encode).filter(Boolean) : [];
+  const lines = mesh.arcs.length ? merge(mesh.arcs.map((refs) => decodeArc(refs))).map((l) => encode(l)).filter(Boolean) : [];
   if (!lines.length) continue;
   points += lines.reduce((n, l) => n + l.length / 2, 0);
   places[place] = { lines };
 }
 
+// Full-detail lines, one file per place.
+const FINE = new URL('../public/admin/', import.meta.url);
+rmSync(FINE, { recursive: true, force: true });
+mkdirSync(FINE, { recursive: true });
+let finePoints = 0;
+for (const [place, geoms] of groupByPlace(fineTopo)) {
+  if (!places[place]) continue;
+  const mesh = meshArcs(fineTopo, { type: 'GeometryCollection', geometries: geoms }, (a, b) =>
+    a !== b && a.properties.unit !== b.properties.unit,
+  );
+  const lines = merge(mesh.arcs.map((refs) => decodeArc(refs, fineTopo))).map((l) => encode(l, 1e5)).filter(Boolean);
+  const json = JSON.stringify(lines);
+  const file = `${createHash('sha256').update(json).digest('hex').slice(0, 12)}.json`;
+  writeFileSync(new URL(file, FINE), json);
+  places[place].fine = file;
+  finePoints += lines.reduce((n, l) => n + l.length / 2, 0);
+}
+
 // meshArcs returns arc references; turn them into coordinates.
-function decodeArc(refs) {
-  // presimplify has already decoded the arcs to plain coordinates.
+function decodeArc(refs, topo = simple) {
+  // presimplify has already decoded the arcs to plain coordinates; the
+  // unquantized topology has them as plain coordinates too.
   const pts = [];
   for (const ref of refs) {
-    let coords = simple.arcs[ref < 0 ? ~ref : ref].map(([x, y]) => [x, y]);
+    let coords = topo.arcs[ref < 0 ? ~ref : ref].map(([x, y]) => [x, y]);
     if (ref < 0) coords = coords.reverse();
     pts.push(...(pts.length ? coords.slice(1) : coords));
   }
@@ -235,14 +269,17 @@ for (const [place, { flag, capital }] of Object.entries(info)) {
   if (!caps.length) continue;
   (places[place] ??= { lines: [] }).capitals = caps;
 }
+// About 10 m: a capital's star has to land inside places as small as
+// Vatican City.
 function round(v) {
-  return Math.round(v * 1000) / 1000;
+  return Math.round(v * 1e4) / 1e4;
 }
 
 writeFileSync(new URL('../src/data/admin.json', import.meta.url), JSON.stringify(places));
 const size = JSON.stringify(places).length;
 console.log(
-  `${Object.values(places).filter((p) => p.lines.length).length} places with provinces, ${points} points, ` +
+  `${Object.values(places).filter((p) => p.lines.length).length} places with provinces, ${points} points ` +
+    `(${finePoints} at full detail), ` +
     `${Object.values(places).filter((p) => p.capitals).length} with capitals, ${Math.round(size / 1024)} KB`,
 );
 if (missing.length) console.log(`no capital found for: ${missing.join(', ')}`);

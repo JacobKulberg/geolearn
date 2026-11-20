@@ -14,12 +14,13 @@
 //              (Antarctica), hoverable
 //   land, landFlat, borders  merged fill and border mesh over everything
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { geoArea, geoBounds, geoCentroid } from 'd3-geo';
 import { feature, mergeArcs, meshArcs, neighbors, quantize } from 'topojson-client';
 import { topology } from 'topojson-server';
 import { presimplify, quantile, simplify, sphericalTriangleArea } from 'topojson-simplify';
+import { splitMorocco } from './western-sahara.mjs';
 
 const require = createRequire(import.meta.url);
 const keep = Number(process.argv[2] ?? 0.5);
@@ -82,49 +83,12 @@ for (const n of [...DISPUTED, ...NOT_COUNTRIES]) byName(n);
   features.push({ type: 'Feature', properties: { name: 'Tuvalu' }, geometry: feature(src10, g).geometry });
 }
 
-// Natural Earth draws Western Sahara along the line of control: the part
-// Morocco administers is inside Morocco and "W. Sahara" is only the eastern
-// strip. The whole territory is disputed, so cut Morocco at the territory's
-// northern border (27°40′N) and give the southern part to Western Sahara.
-const WS_NORTH = 27 + 40 / 60;
+// Western Sahara: see western-sahara.mjs.
 {
   const morocco = byName('Morocco');
-  const north = clipPolygons(morocco.geometry, (p) => p[1] >= WS_NORTH);
-  const south = clipPolygons(morocco.geometry, (p) => p[1] < WS_NORTH);
+  const [north, south] = splitMorocco(morocco.geometry);
   morocco.geometry = north;
   features.push({ type: 'Feature', properties: { name: 'W. Sahara', part: true }, geometry: south });
-}
-
-// Clips every ring of a (Multi)Polygon to the half-plane where `inside` holds
-// (Sutherland–Hodgman against a parallel). Both halves compute the same
-// crossing points, so the new edge becomes one shared arc in the topology.
-function clipPolygons(geom, inside) {
-  const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
-  const cross = (a, b) => {
-    const t = (WS_NORTH - a[1]) / (b[1] - a[1]);
-    return [a[0] + t * (b[0] - a[0]), WS_NORTH];
-  };
-  const out = [];
-  for (const poly of polys) {
-    const rings = [];
-    for (const ring of poly) {
-      const r = [];
-      for (let i = 0; i < ring.length - 1; i++) {
-        const a = ring[i];
-        const b = ring[i + 1];
-        if (inside(a)) {
-          r.push(a);
-          if (!inside(b)) r.push(cross(a, b));
-        } else if (inside(b)) {
-          r.push(cross(a, b));
-        }
-      }
-      if (r.length >= 3) rings.push([...r, r[0]]);
-    }
-    // Drop polygons whose outer ring fell entirely on the other side.
-    if (rings.length && poly[0].some(inside)) out.push(rings);
-  }
-  return { type: 'MultiPolygon', coordinates: out };
 }
 
 // ---------- topology + simplification ----------
@@ -219,8 +183,36 @@ for (const owner of new Set(Object.values(TERRITORIES))) {
   if (!countries.some((g) => nameOf(g) === owner)) throw new Error(`unknown country: ${owner}`);
 }
 
+// Where each place's dot goes and the map centers when it's picked comes from
+// Natural Earth's full-precision 1:10m shapes (to about 10 m), not the
+// simplified ones above: for a place as small as Vatican City those are off
+// by a couple of kilometres, which puts its dot outside it.
+const NE = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson';
+const NE_FILE = new URL('../.cache/ne_10m_admin_0_countries.geojson', import.meta.url);
+if (!existsSync(NE_FILE)) {
+  mkdirSync(new URL('./', NE_FILE), { recursive: true });
+  console.log('downloading ne_10m_admin_0_countries.geojson');
+  const r = await fetch(`${NE}/ne_10m_admin_0_countries.geojson`);
+  if (!r.ok) throw new Error(`Natural Earth: HTTP ${r.status}`);
+  writeFileSync(NE_FILE, Buffer.from(await r.arrayBuffer()));
+}
+const precise = new Map();
+for (const f of JSON.parse(readFileSync(NE_FILE, 'utf8')).features) {
+  // Renamed since world-atlas's copy.
+  const name = f.properties.NAME === 'North Macedonia' ? 'Macedonia' : f.properties.NAME;
+  if (f.geometry) precise.set(name, f.geometry);
+}
+// Cut the same way as above.
+{
+  const [north, south] = splitMorocco(precise.get('Morocco'));
+  const ws = precise.get('W. Sahara');
+  const polys = (g) => (g.type === 'Polygon' ? [g.coordinates] : g.coordinates);
+  precise.set('Morocco', north);
+  precise.set('W. Sahara', { type: 'MultiPolygon', coordinates: [...polys(ws), ...polys(south)] });
+}
+
 // Precompute everything the app would otherwise derive at startup.
-const r2 = (v) => Math.round(v * 100) / 100;
+const r4 = (v) => Math.round(v * 1e4) / 1e4;
 const down = (v) => Math.floor(v * 100) / 100;
 const up = (v) => Math.ceil(v * 100) / 100;
 // Island countries (no land border with anything) and microstates get a dot in the app
@@ -237,7 +229,7 @@ for (const [i, g] of shown.entries()) {
     ...(owner && { of: owner }),
     // Rounded outward so the bounds still contain the whole country.
     bounds: [[down(w), down(s)], [up(e), up(n)]],
-    focus: focusPoint(f).map(r2),
+    focus: focusPoint(precise.has(nameOf(g)) ? { type: 'Feature', geometry: precise.get(nameOf(g)) } : f).map(r4),
     // Side of a square with the same area, in degrees. The app draws a dot for
     // shapes that would be only a few pixels across at the current zoom.
     size: Math.round((Math.sqrt(geoArea(f)) / (Math.PI / 180)) * 1000) / 1000,

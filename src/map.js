@@ -13,6 +13,7 @@ import { createGlobeRenderer } from './globe.js';
 import { createFlatPaths } from './flat.js';
 import { createMorphRenderer } from './morph.js';
 import { hatchAreas } from './hatch.js';
+import { createDetail } from './detail.js';
 
 export const BG = '#101211';
 // Idle spin, in degrees of longitude per millisecond.
@@ -66,6 +67,10 @@ const REVEAL_AT = 0.45;
 const LINE_DELAY = 130;
 const LINE_MS = 900;
 const STAR_R = 7;
+// Past this zoom (px per degree) the province lines are drawn from the
+// place's full-detail file (fetched from a little before it), since the
+// bundled ones are simplified and rounded to 0.01°.
+const FINE_LINES_PX = 30;
 
 // The home page shows the globe at this zoom, spinning; opening it grows the
 // globe to full size over INTRO_MS (and shrinks it back on the way home).
@@ -75,8 +80,15 @@ const INTRO_MS = 1100;
 // covered in them.
 const DOTS_FULL_K = 0.6;
 const GLOBE_MIN_K = 0.6;
-const GLOBE_MAX_K = 16;
-const FLAT_MAX_K = 40;
+// How far in the map zooms, in CSS pixels per degree: about 100 m a pixel,
+// the most 1:10m data can show, and about 4 m a pixel where there's
+// street-level detail (around small places like Vatican City and Tuvalu; see
+// detail.js).
+const MAX_PX = 1000;
+const STREET_MAX_PX = 30000;
+// Caps on the zoom factor itself, past anything the limits above allow.
+const GLOBE_MAX_K = 20000;
+const FLAT_MAX_K = 20000;
 // Opening into Mercator, the globe grows over the first MORPH_ZOOM_END of
 // MORPH_MS and unfolds from MORPH_FOLD_START on; going home runs it backwards,
 // so it folds up and then shrinks.
@@ -159,6 +171,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       ),
     });
   const flatPathFor = (c) => (c.flatPath ??= getFlatPaths().polygons(c.geom));
+
+  // Zoomed in, shapes and borders come from detail tiles instead (see
+  // detail.js); a tile arriving redraws the map.
+  const detail = createDetail({
+    disputed: countries.filter((c) => c.disputed).map((c) => c.index),
+    onLoad: () => invalidate(),
+  });
+  for (const [i, lon, lat] of detail.focus) countries[i].focus = [lon, lat];
 
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -265,10 +285,60 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     return p && Number.isFinite(p[0]) ? [wrapLon(p[0]), p[1]] : null;
   }
 
+  // How zoomed in the view is, in CSS pixels per degree, for picking a detail
+  // level. Mercator magnifies by 1 / cos(latitude), so the flat map goes by
+  // the latitude in the middle of the screen.
+  function detailPx() {
+    if (mode === 'globe') return globeRadius() * globe.k * RAD;
+    const S = flatBase() * flat.k;
+    return (S * RAD) / Math.cos(Math.atan(Math.sinh((flat.cy - h / 2) / S)));
+  }
+
+  // The globe's detail tiles, projected, or null to draw world.json.
+  function globeDetail(r) {
+    const lon = -globe.rot[0];
+    const lat = -globe.rot[1];
+    // What's on screen, in degrees, once the rim is out of view: from the
+    // corners and edge midpoints, longitudes unwrapped round the center.
+    let bbox = null;
+    if (r > Math.hypot(Math.max(midX(), w - midX()), h / 2)) {
+      const proj = projection();
+      bbox = [Infinity, -Infinity, Infinity, -Infinity];
+      for (const [sx, sy] of [[0, 0], [w / 2, 0], [w, 0], [w, h / 2], [w, h], [w / 2, h], [0, h], [0, h / 2]]) {
+        const p = proj.invert([sx, sy]);
+        if (!p || !Number.isFinite(p[0])) return detail.globe(detailPx(), lon, lat, midX(), h / 2, r, w, h, null);
+        const l = lon + wrapLon(p[0] - lon);
+        bbox = [Math.min(bbox[0], l), Math.max(bbox[1], l), Math.min(bbox[2], p[1]), Math.max(bbox[3], p[1])];
+      }
+    }
+    return detail.globe(detailPx(), lon, lat, midX(), h / 2, r, w, h, bbox);
+  }
+
+  // `k` capped at the zoom limit for the place at screen point `at` (MAX_PX,
+  // or STREET_MAX_PX where there's street-level detail). Never zooms out:
+  // having zoomed in deep and panned away, the map just stops going deeper.
+  function zoomLimit(k, at) {
+    const k0 = currentK();
+    if (k <= k0) return k;
+    const p = geoAt(at[0], at[1]);
+    const maxPx = p && detail.streetLevelAt(p) ? STREET_MAX_PX : MAX_PX;
+    return Math.min(k, Math.max(k0, (maxPx * k0) / detailPx()));
+  }
+
+  // The flat map's detail tiles for the world copy whose 0° is at screen x
+  // (s: screen px per UNIT), or null to draw world.json.
+  function flatDetail(x, s) {
+    const S = s * UNIT;
+    const lat = (sy) => Math.atan(Math.sinh((flat.cy - sy) / S)) / RAD;
+    const lon = (sx) => (sx - x) / S / RAD;
+    return detail.flat(detailPx(), lon(-2), lon(w + 2), lat(h + 2), lat(-2), UNIT);
+  }
+
   // ---------- rendering ----------
 
   function render() {
     needsRender = false;
+    detail.beginFrame();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = BG;
     ctx.fillRect(0, 0, w, h);
@@ -280,7 +350,12 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   function renderGlobe() {
     const r = globeRadius() * globe.k;
     const globeRenderer = getGlobe();
-    globeRenderer.project(-globe.rot[0], -globe.rot[1], r, midX(), h / 2);
+    const dt = globeDetail(r);
+    globeRenderer.project(-globe.rot[0], -globe.rot[1], r, midX(), h / 2, !dt);
+    const fillShape = (c) => {
+      if (dt) for (const t of dt) t.fillShape(ctx, c.index);
+      else globeRenderer.fillCountry(ctx, c.index);
+    };
 
     ctx.beginPath();
     globeRenderer.strokeGraticule(ctx);
@@ -295,35 +370,37 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.stroke();
 
     ctx.beginPath();
-    globeRenderer.fillLand(ctx);
+    if (dt) for (const t of dt) t.fillLand(ctx);
+    else globeRenderer.fillLand(ctx);
     ctx.fillStyle = landColor();
     ctx.fill();
 
     for (const [cs, key] of quizGroups) {
       ctx.beginPath();
-      for (const c of cs) globeRenderer.fillCountry(ctx, c.index);
+      for (const c of cs) fillShape(c);
       ctx.fillStyle = colors[key];
       ctx.fill();
     }
 
     for (const [c, fill] of highlights()) {
       ctx.beginPath();
-      globeRenderer.fillCountry(ctx, c.index);
+      fillShape(c);
       ctx.fillStyle = fill;
       ctx.fill();
     }
 
     const rv = revealState();
-    if (rv?.lines.length && !quiz) {
+    const rvLines = rv && revealLines(rv);
+    if (rvLines?.length && !quiz) {
       // Clipped to the country, so lines that run on into a disputed area or
       // a little past the coast don't show.
       ctx.save();
       ctx.beginPath();
-      globeRenderer.fillCountry(ctx, rv.c.index);
+      fillShape(rv.c);
       ctx.clip();
       ctx.beginPath();
       const pt = globePoint(r);
-      for (const L of rv.lines) trace(L, rv.elapsed, pt);
+      for (const L of rvLines) trace(L, rv.elapsed, pt);
       ctx.strokeStyle = colors.province;
       ctx.lineWidth = 1;
       ctx.lineJoin = 'round';
@@ -336,7 +413,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // widths in degrees so the stripes scale with the globe.
     ctx.save();
     ctx.beginPath();
-    globeRenderer.fillDisputed(ctx);
+    if (dt) for (const t of dt) t.fillDisputed(ctx);
+    else globeRenderer.fillDisputed(ctx);
     ctx.clip();
     ctx.strokeStyle = colors.hatch;
     ctx.lineCap = 'butt';
@@ -347,7 +425,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.restore();
 
     ctx.beginPath();
-    globeRenderer.strokeBorders(ctx);
+    if (dt) for (const t of dt) t.strokeBorders(ctx);
+    else globeRenderer.strokeBorders(ctx);
     ctx.strokeStyle = BG;
     ctx.lineWidth = BORDER;
     ctx.lineJoin = 'round';
@@ -366,6 +445,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const lit = highlights();
     const { land, borders, disputed, hatch } = flatGeometry();
     const rv = revealState();
+    const rvLines = rv && revealLines(rv);
     // Lines of a country across the antimeridian (Russia, Fiji) may be
     // unwrapped onto the other side of the world from its shape, so they are
     // also tried one world over in both directions.
@@ -379,12 +459,57 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     while (x - W / 2 - spill > 0) x -= W;
     while (x + W / 2 + spill <= 0) x += W;
     for (; x - W / 2 - spill < w; x += W) {
-      ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * flat.cy);
+      const dt = flatDetail(x, s);
+      // world.json is drawn in this copy's map space; detail tiles each
+      // relative to their own corner (see detail.js), so street-level zooms
+      // don't run out of canvas precision.
+      const copySpace = () => ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * flat.cy);
+      const tileSpace = (t) =>
+        ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (x + s * t.origin[0]), dpr * (flat.cy + s * t.origin[1]));
+      // A path from the tiles' `part`s (or world.json's path), in CSS pixels,
+      // for clipping to.
+      const onScreen = (part, coarsePath) => {
+        const out = new Path2D();
+        if (!dt) out.addPath(coarsePath, new DOMMatrix([s, 0, 0, s, x, flat.cy]));
+        else {
+          for (const t of dt) {
+            const p = part(t);
+            if (p) out.addPath(p, new DOMMatrix([s, 0, 0, s, x + s * t.origin[0], flat.cy + s * t.origin[1]]));
+          }
+        }
+        return out;
+      };
+      const fillShape = (c) => {
+        if (!dt) {
+          copySpace();
+          ctx.fill(flatPathFor(c));
+          return;
+        }
+        for (const t of dt) {
+          const p = t.shape(c.index);
+          if (!p) continue;
+          tileSpace(t);
+          ctx.fill(p);
+        }
+      };
 
       ctx.fillStyle = landColor();
-      ctx.fill(land);
+      if (dt) {
+        for (const t of dt) {
+          tileSpace(t);
+          ctx.fill(t.land);
+        }
+      } else {
+        copySpace();
+        ctx.fill(land);
+      }
 
-      if (quizGroups.length) {
+      if (dt) {
+        for (const [cs, key] of quizGroups) {
+          ctx.fillStyle = colors[key];
+          for (const c of cs) fillShape(c);
+        }
+      } else if (quizGroups.length) {
         quizPaths ??= quizGroups.map(([cs, key]) => [
           cs.reduce((path, c) => (path.addPath(flatPathFor(c)), path), new Path2D()),
           key,
@@ -397,19 +522,21 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
       for (const [c, fill] of lit) {
         ctx.fillStyle = fill;
-        ctx.fill(flatPathFor(c));
+        fillShape(c);
       }
 
-      if (rv?.lines.length && !quiz) {
+      // Province lines are traced in CSS pixels, computed in double precision.
+      if (rvLines?.length && !quiz) {
         ctx.save();
-        ctx.clip(flatPathFor(rv.c));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clip(onScreen((t) => t.shape(rv.c.index), dt ? null : flatPathFor(rv.c)));
         ctx.beginPath();
         for (const k of shifts) {
           const off = k * 2 * Math.PI * UNIT;
-          for (const L of rv.lines) trace(L, rv.elapsed, (L, i) => [L.FX[i] + off, L.FY[i]]);
+          for (const L of rvLines) trace(L, rv.elapsed, (L, i) => [x + (L.FX[i] + off) * s, flat.cy + L.FY[i] * s]);
         }
         ctx.strokeStyle = colors.province;
-        ctx.lineWidth = 1 / s;
+        ctx.lineWidth = 1;
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         ctx.stroke();
@@ -418,20 +545,32 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
       // Same hatching as the globe; user space here is the projected map, so
       // the width is in map units and scales with zoom.
-      ctx.save();
-      ctx.clip(disputed);
-      ctx.strokeStyle = colors.hatch;
-      ctx.lineCap = 'butt';
-      for (const area of hatch) {
-        ctx.lineWidth = area.width * RAD * UNIT;
-        ctx.stroke(area.path);
+      if (!dt || dt.some((t) => t.disputed)) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clip(onScreen((t) => t.disputed, disputed));
+        copySpace();
+        ctx.strokeStyle = colors.hatch;
+        ctx.lineCap = 'butt';
+        for (const area of hatch) {
+          ctx.lineWidth = area.width * RAD * UNIT;
+          ctx.stroke(area.path);
+        }
+        ctx.restore();
       }
-      ctx.restore();
 
       ctx.strokeStyle = BG;
       ctx.lineWidth = BORDER / s;
       ctx.lineJoin = 'round';
-      ctx.stroke(borders);
+      if (dt) {
+        for (const t of dt) {
+          tileSpace(t);
+          ctx.stroke(t.borders);
+        }
+      } else {
+        copySpace();
+        ctx.stroke(borders);
+      }
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -441,24 +580,49 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   // ---------- provinces and capital ----------
 
-  // Decodes and measures the selected place's lines. Each line gets unit
-  // vectors (globe), Mercator coordinates in UNIT space (flat), its running
-  // length.
+  // Decodes and measures the selected place's lines and capitals.
   function prepareReveal(c) {
     const data = admin?.[c.name];
     if (!data) return { c, lines: [], capitals: [], t0: null };
     const capitals = (data.capitals ?? []).map(([name, lon, lat]) => ({ name, lon, lat }));
+    const lines = prepareLines(data.lines, 100);
+    return { c, lines, capitals, t0: null, end: Math.max(STAR_MS, LINE_DELAY + LINE_MS), fineFile: data.fine, fine: null };
+  }
+
+  // The lines to draw for the reveal at the current zoom. Zoomed in, the
+  // full-detail ones, fetched the first time they're nearly needed.
+  function revealLines(rv) {
+    const px = detailPx();
+    if (rv.fineFile && !rv.fineAsked && px >= FINE_LINES_PX * 0.7) {
+      rv.fineAsked = true;
+      fetch(`${import.meta.env.BASE_URL}admin/${rv.fineFile}`)
+        .then((r) => {
+          if (!r.ok) throw new Error(`province lines: HTTP ${r.status}`);
+          return r.json();
+        })
+        .then((enc) => {
+          rv.fine = prepareLines(enc, 1e5);
+          invalidate();
+        })
+        .catch(() => {});
+    }
+    return px >= FINE_LINES_PX && rv.fine ? rv.fine : rv.lines;
+  }
+
+  // Decodes delta-encoded lines in units of 1 / scale degrees. Each line gets
+  // unit vectors (globe), Mercator coordinates in UNIT space (flat), and its
+  // running length.
+  function prepareLines(encoded, scale) {
     const unit = (lon, lat) => {
       const cp = Math.cos(lat * RAD);
       return [cp * Math.cos(lon * RAD), cp * Math.sin(lon * RAD), Math.sin(lat * RAD)];
     };
-
-    const lines = data.lines.map((enc) => {
+    return encoded.map((enc) => {
       const pts = [];
       for (let i = 0, x = 0, y = 0; i < enc.length; i += 2) {
         x += enc[i];
         y += enc[i + 1];
-        pts.push([x / 100, y / 100]);
+        pts.push([x / scale, y / scale]);
       }
       const n = pts.length;
       const L = {
@@ -491,7 +655,6 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }
       return L;
     });
-    return { c, lines, capitals, t0: null, end: Math.max(STAR_MS, LINE_DELAY + LINE_MS) };
   }
 
   // The reveal to draw this frame, with how far along it is (ms), or null.
@@ -772,6 +935,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   }
 
   function zoomTo(k, [px, py]) {
+    k = zoomLimit(k, [px, py]);
     if (mode === 'globe') {
       // Pull the place under the cursor back under it after the zoom. The
       // pull fades out towards the rim, where a small cursor offset would mean
@@ -1162,6 +1326,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   function shapeAt(x, y) {
     const p = geoAt(x, y);
     if (!p) return null;
+    // Zoomed in, the detail tiles are what's drawn, so test against them.
+    const i = detail.shapeAt(detailPx(), p);
+    if (i !== undefined) return i < 0 ? null : countries[i];
     for (const c of countries) {
       if (inBounds(c.bounds, p) && geoContains(c.f, p)) return c;
     }

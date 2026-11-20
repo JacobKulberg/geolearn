@@ -106,7 +106,11 @@ function minify(svg) {
     .replace(/<!DOCTYPE[^>]*>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<metadata[\s\S]*?<\/metadata>/g, '')
-    .replace(/<sodipodi:namedview[\s\S]*?(\/>|<\/sodipodi:namedview>)/g, '')
+    // Whole Inkscape elements (Fiji's <inkscape:perspective>), as well as
+    // their attributes: with the namespaces gone, any left would make the
+    // SVG invalid and the browser would show no flag at all.
+    .replace(/<(?:inkscape|sodipodi):[\w-]+\b[^>]*\/>/g, '')
+    .replace(/<((?:inkscape|sodipodi):[\w-]+)\b[\s\S]*?<\/\1>/g, '')
     .replace(/\s(?:inkscape|sodipodi):[\w-]+="[^"]*"/g, '')
     .replace(/\sxmlns:(?:dc|cc|rdf|sodipodi|inkscape)="[^"]*"/g, '')
     // Coat-of-arms paths carry six or more decimals; three is far below a
@@ -116,6 +120,15 @@ function minify(svg) {
     .replace(/>\s+</g, '><')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+// Every prefix used (sodipodi:x, inkscape:x="...") must still be declared,
+// or the SVG doesn't parse and the flag silently fails to show.
+function checkNamespaces(svg, code) {
+  const declared = new Set([...svg.matchAll(/xmlns:([\w.-]+)=/g)].map((m) => m[1]));
+  const used = [...svg.matchAll(/<\/?([A-Za-z_][\w.-]*):|\s([A-Za-z_][\w.-]*):[\w.-]+=/g)].map((m) => m[1] ?? m[2]);
+  const missing = [...new Set(used)].filter((p) => p !== 'xmlns' && p !== 'xml' && !declared.has(p));
+  if (missing.length) throw new Error(`flag ${code}: undeclared namespace ${missing.join(', ')}`);
 }
 
 // Width over height, as the flag is drawn: from the width and height when
@@ -152,6 +165,7 @@ for (const [name, c] of found) {
   });
   const code = c.cca3.toLowerCase();
   const svg = minify(readFileSync(require.resolve(`world-countries/data/${code}.svg`), 'utf8'));
+  checkNamespaces(svg, code);
   flags[code] = svg;
   info[name] = {
     flag: code,

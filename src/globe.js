@@ -93,8 +93,10 @@ export function makeDrawer(E, N, D, A) {
   }
 
   // Draws one closed ring as a subpath. Returns its winding number around the
-  // globe center, or null if the ring is entirely on the far side.
-  function ring(ctx, idx) {
+  // globe center, or null if the ring is entirely on the far side. Without
+  // `winding` it returns 0 and only reads A for points on the far side, so
+  // callers that don't need it (detail.js) can skip the atan2 for the rest.
+  function ring(ctx, idx, winding = true) {
     const m = idx.length;
     let visible = false;
     for (let k = 0; k < m; k++) {
@@ -120,7 +122,7 @@ export function makeDrawer(E, N, D, A) {
     for (let k = 1; k < m; k++) {
       const q = idx[k];
       const qFront = D[q] > 0;
-      total += wrap(A[q] - A[p]);
+      if (winding) total += wrap(A[q] - A[p]);
       if (front && qFront) {
         stepTo(ctx, cx + R * E[q], cy - R * N[q]);
       } else if (front) {
@@ -293,7 +295,12 @@ export function createGlobeRenderer(topo) {
   const draw = makeDrawer(E, N, D, A);
   const { polygon, line } = draw;
 
-  function project(centerLon, centerLat, radius, x, y) {
+  // Vertices from here on are the graticule and hatching, not shapes.
+  const extrasFrom = start[topoArcs.length] ?? n;
+
+  // `shapes: false` skips projecting the countries, land and borders, for
+  // when detail tiles are drawn instead.
+  function project(centerLon, centerLat, radius, x, y, shapes = true) {
     draw.view(x, y, radius);
     const l = centerLon * RAD;
     const p = centerLat * RAD;
@@ -305,7 +312,7 @@ export function createGlobeRenderer(topo) {
     const ny = -sp * sl;
     const dx = cp * cl;
     const dy = cp * sl;
-    for (let i = 0; i < n; i++) {
+    for (let i = shapes ? 0 : extrasFrom; i < n; i++) {
       const x0 = X[i];
       const y0 = Y[i];
       const z0 = Z[i];
