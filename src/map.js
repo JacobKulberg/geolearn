@@ -166,6 +166,23 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   let hover = null;
   let selected = null;
+  // Learn mode: only the deck's countries (quiz.only) can be hovered or
+  // picked, and a tap is an answer, handed to quiz.onPick instead of
+  // selecting. The deck is grey until each country is answered right
+  // (quiz.known), then the accent colour; the rest of the world is dimmed.
+  // The answer shows as the selection (no province lines or capital, and its
+  // dot ringed so it can be found) and a wrong pick in its own colour
+  // (quiz.wrong).
+  let quiz = null;
+  let wrong = null;
+  // quiz's countries split by colour, [[countries, colour key]], and the same
+  // as one Path2D each for the flat map (built when first needed).
+  let quizGroups = [];
+  let quizPaths = null;
+  const pickable = (c) => !quiz || quiz.only.has(c.name);
+  const landColor = () => (quiz ? colors.out : colors.accent);
+  const dotColor = (c) =>
+    !quiz ? colors.accent : quiz.known.has(c.name) ? colors.accent : quiz.only.has(c.name) ? colors.gray : colors.out;
 
   // Province lines and capitals per place (admin.json), once loaded.
   let admin = null;
@@ -260,8 +277,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
     ctx.beginPath();
     globeRenderer.fillLand(ctx);
-    ctx.fillStyle = colors.accent;
+    ctx.fillStyle = landColor();
     ctx.fill();
+
+    for (const [cs, key] of quizGroups) {
+      ctx.beginPath();
+      for (const c of cs) globeRenderer.fillCountry(ctx, c.index);
+      ctx.fillStyle = colors[key];
+      ctx.fill();
+    }
 
     for (const [c, fill] of highlights()) {
       ctx.beginPath();
@@ -271,7 +295,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     }
 
     const rv = revealState();
-    if (rv?.lines.length) {
+    if (rv?.lines.length && !quiz) {
       // Clipped to the country, so lines that run on into a disputed area or
       // a little past the coast don't show.
       ctx.save();
@@ -311,7 +335,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.stroke();
 
     drawDots(visibleDots());
-    if (rv) drawCapitals(rv, capitalSpots(rv));
+    if (rv && !quiz) drawCapitals(rv, capitalSpots(rv));
   }
 
   function renderFlat() {
@@ -338,15 +362,26 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     for (; x - W / 2 - spill < w; x += W) {
       ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * x, dpr * flat.cy);
 
-      ctx.fillStyle = colors.accent;
+      ctx.fillStyle = landColor();
       ctx.fill(land);
+
+      if (quizGroups.length) {
+        quizPaths ??= quizGroups.map(([cs, key]) => [
+          cs.reduce((path, c) => (path.addPath(flatPathFor(c)), path), new Path2D()),
+          key,
+        ]);
+        for (const [path, key] of quizPaths) {
+          ctx.fillStyle = colors[key];
+          ctx.fill(path);
+        }
+      }
 
       for (const [c, fill] of lit) {
         ctx.fillStyle = fill;
         ctx.fill(flatPathFor(c));
       }
 
-      if (rv?.lines.length) {
+      if (rv?.lines.length && !quiz) {
         ctx.save();
         ctx.clip(flatPathFor(rv.c));
         ctx.beginPath();
@@ -382,7 +417,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawDots(visibleDots());
-    if (rv) drawCapitals(rv, capitalSpots(rv));
+    if (rv && !quiz) drawCapitals(rv, capitalSpots(rv));
   }
 
   // ---------- provinces and capital ----------
@@ -587,12 +622,22 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.lineWidth = 1.5 * scale;
     ctx.strokeStyle = BG;
     for (const [c, x, y] of dots) {
-      const lit = c === selected ? colors.selected : c === hover ? colors.hover : null;
+      const lit =
+        c === selected ? colors.selected : c === wrong ? colors.wrong : c === hover ? colors.hover : null;
       ctx.beginPath();
       ctx.arc(x, y, (lit ? DOT_R + 1 : DOT_R) * scale, 0, 2 * Math.PI);
-      ctx.fillStyle = lit ?? colors.accent;
+      ctx.fillStyle = lit ?? dotColor(c);
       ctx.fill();
       ctx.stroke();
+      if (quiz && (c === selected || c === wrong)) {
+        ctx.beginPath();
+        ctx.arc(x, y, (DOT_R + 6) * scale, 0, 2 * Math.PI);
+        ctx.strokeStyle = lit;
+        ctx.lineWidth = 2 * scale;
+        ctx.stroke();
+        ctx.lineWidth = 1.5 * scale;
+        ctx.strokeStyle = BG;
+      }
     }
   }
 
@@ -600,6 +645,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     let best = null;
     let bestD = radius;
     for (const [c, dx, dy] of visibleDots()) {
+      if (!pickable(c)) continue;
       const d = Math.hypot(x - dx, y - dy);
       if (d <= bestD) {
         best = c;
@@ -611,7 +657,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   function highlights() {
     const out = [];
-    if (hover && hover !== selected) out.push([hover, colors.hover]);
+    if (hover && hover !== selected && hover !== wrong) out.push([hover, colors.hover]);
+    if (wrong) out.push([wrong, colors.wrong]);
     if (selected) out.push([selected, colors.selected]);
     return out;
   }
@@ -772,12 +819,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   // Centers on c and, if it is zoomed in too far to show the whole country,
   // zooms out until it fits. It never zooms in: small countries stay small.
-  function flyTo(c) {
-    const [lon, lat] = c.focus;
+  const flyTo = (c) => flyToPoint(c.focus, fitK(c));
+
+  // Centers on [lon, lat], zooming out to kFit if zoomed in further.
+  function flyToPoint([lon, lat], kFit) {
     const k0 = currentK();
     // Picked while the globe is still growing from the home page: aim for the
     // size it was growing to, not the size it has reached so far.
-    const k1 = Math.min(mode === 'globe' ? (introTarget ?? k0) : k0, fitK(c));
+    const k1 = Math.min(mode === 'globe' ? (introTarget ?? k0) : k0, kFit);
     introTarget = null;
     // Zoom on a log scale, so every halving takes the same time.
     const zoomAt = (e) => k0 * Math.pow(k1 / k0, e);
@@ -890,9 +939,12 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // A pointer on the dot itself always picks it. The wider margin around a
     // dot only counts over open water, so dots inside or beside a bigger
     // country (Vatican, Andorra, ...) don't steal clicks from its land.
+    // In learn mode, land outside the deck isn't water: it picks nothing.
     const dot = dotAt(x, y, touch ? DOT_HIT_TIGHT_TOUCH : DOT_HIT_TIGHT);
     if (dot) return dot;
-    return shapeAt(x, y) ?? dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
+    const shape = shapeAt(x, y);
+    if (shape) return pickable(shape) ? shape : null;
+    return dotAt(x, y, touch ? DOT_HIT_TOUCH : DOT_HIT);
   }
 
   // The [lon, lat] under a screen point, or null off the globe.
@@ -1040,6 +1092,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     if (!g.moved && e.type === 'pointerup' && e.timeStamp - g.t0 < 600) {
       const [x, y] = local(e);
       const hit = hitTest(x, y, e.pointerType !== 'mouse');
+      if (quiz) {
+        if (hit) quiz.onPick?.(hit.name);
+        return;
+      }
       if (hit) select(hit);
       else if (selected) select(null);
       return;
@@ -1113,6 +1169,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       hover: mix(hex, '#ffffff', 0.38),
       selected: selectedFill,
       province: mix(selectedFill, BG, 0.42),
+      wrong: '#e8817a',
+      gray: '#6f7570',
+      out: '#2a2e2b',
       star: '#facc15',
       starEdge: BG,
       label: '#ffffff',
@@ -1154,6 +1213,40 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     setInset,
     setIntro,
     clearSelection: () => select(null),
+    // null turns learn mode off; otherwise { only, known, onPick, wrong },
+    // `only` and `known` being Sets of names.
+    setQuiz(q) {
+      quiz = q;
+      wrong = (q?.wrong && countries.find((x) => x.name === q.wrong)) || null;
+      const deck = q ? countries.filter((c) => q.only.has(c.name)) : [];
+      quizGroups = q
+        ? [
+            [deck.filter((c) => !q.known.has(c.name)), 'gray'],
+            [deck.filter((c) => q.known.has(c.name)), 'accent'],
+          ].filter(([cs]) => cs.length)
+        : [];
+      quizPaths = null;
+      if (hover && !pickable(hover)) hover = null;
+      invalidate();
+    },
+    // Swings round to the middle of a group of places (a continent), at the
+    // default zoom.
+    lookAt(names) {
+      const set = new Set(names);
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (const c of countries) {
+        if (!set.has(c.name)) continue;
+        const [lon, lat] = c.focus;
+        x += Math.cos(lat * RAD) * Math.cos(lon * RAD);
+        y += Math.cos(lat * RAD) * Math.sin(lon * RAD);
+        z += Math.sin(lat * RAD);
+      }
+      if (!x && !y && !z) return;
+      stopMotion();
+      flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1);
+    },
     // Province lines and capitals (admin.json); a selection made before they
     // arrived reveals them now.
     setAdmin(data) {
@@ -1161,12 +1254,13 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       schedule();
     },
     list: () => countries.map(({ name, disputed, of, other }) => ({ name, disputed, of, other })),
-    selectByName(name) {
+    // `focus: false` highlights it without moving the map.
+    selectByName(name, { focus = true } = {}) {
       const c = countries.find((x) => x.name === name);
       if (!c) return;
       // Picking from the list stops the spin, just like clicking the map does.
       stopMotion();
-      select(c);
+      select(c, { focus });
     },
   };
 }

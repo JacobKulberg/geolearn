@@ -2,6 +2,7 @@ import { createMap } from './map.js';
 import { settings, PRESETS } from './settings.js';
 import { isHex } from './color.js';
 import { CONTINENTS, placeOf, regionsOf } from './regions.js';
+import { createLearn } from './learn.js';
 // The map data ships as its own file (not inside the JS bundle) so it stays
 // cached across app releases; the build preloads it from index.html.
 import dataUrl from './data/world.json?url';
@@ -44,8 +45,10 @@ const continentChips = $('#continent-chips');
 const regionChips = $('#region-chips');
 const countryList = $('#country-list');
 const countryEmpty = $('#country-empty');
+const learnPanel = $('#learn');
 const phone = matchMedia('(max-width: 560px)');
 let selectedName = null; // mirrored from the map, for the list highlight
+let learn = null; // learn mode, set up once the country list is ready
 
 const savedMode = () => (settings.get('mode') === 'flat' ? 'flat' : 'globe');
 // The home page (/) is this same page in its intro state: the globe small,
@@ -87,7 +90,8 @@ const map = createMap(canvas, {
   intro: inIntro(),
   onHover(name, x, y, of) {
     warmFlag(name);
-    if (!name) {
+    // In learn mode the label would give the answer away.
+    if (!name || learn?.active()) {
       hoverLabel.hidden = true;
       return;
     }
@@ -101,6 +105,8 @@ const map = createMap(canvas, {
     hoverLabel.style.transform = `translate(${left}px, ${top}px)`;
   },
   onSelect(name) {
+    // Learn mode's flashcard takes the sidebar's place.
+    if (name && learn?.active()) return;
     showInfo(name);
     markSelected(name);
   },
@@ -166,20 +172,22 @@ applyMode(savedMode(), false);
 const panels = [
   [panel, settingsBtn],
   [countriesPanel, countriesBtn],
+  // Opened from the home page's Learn link, and after a session.
+  [learnPanel, null],
 ];
 
 // Only one panel is open at a time; null closes them all.
 function openPanel(target) {
   for (const [p, btn] of panels) {
     p.hidden = p !== target;
-    btn.setAttribute('aria-expanded', String(p === target));
+    btn?.setAttribute('aria-expanded', String(p === target));
   }
   scrim.hidden = !target;
   if (target === countriesPanel && !phone.matches) searchInput.focus();
 }
 const openNow = () => panels.find(([p]) => !p.hidden)?.[0] ?? null;
 
-for (const [p, btn] of panels) btn.addEventListener('click', () => openPanel(p.hidden ? p : null));
+for (const [p, btn] of panels) btn?.addEventListener('click', () => openPanel(p.hidden ? p : null));
 scrim.addEventListener('click', () => openPanel(null));
 canvas.addEventListener('pointerdown', () => openPanel(null));
 
@@ -334,6 +342,30 @@ function markSelected(name) {
 renderChips();
 renderList();
 
+// ---------- learn mode ----------
+
+learn = createLearn({
+  map,
+  countries: countriesOnly,
+  info: INFO,
+  flagUrl,
+  onStart() {
+    openPanel(null);
+    map.clearSelection();
+    hoverLabel.hidden = true;
+    document.body.classList.add('learning');
+    syncInset(true);
+  },
+  // Back to the decks, to pick the next one.
+  onEnd() {
+    document.body.classList.remove('learning');
+    map.setQuiz(null);
+    map.clearSelection();
+    syncInset(true);
+    openPanel(learnPanel);
+  },
+});
+
 // ---------- info sidebar ----------
 
 const byName = new Map(entries.map((c) => [c.name, c]));
@@ -353,7 +385,9 @@ function placeLink(name) {
 // to dock it, and 0 otherwise (floating card, phone sheet).
 const docked = matchMedia('(min-width: 720px)');
 const sideWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--side')) || 0;
-const syncInset = (animate) => map.setInset(info.hidden ? 0 : sideWidth(), { animate });
+// The flashcard sits where the sidebar docks, so it takes the same room.
+const syncInset = (animate) =>
+  map.setInset(info.hidden && !learn?.active() ? 0 : sideWidth(), { animate });
 docked.addEventListener('change', () => syncInset(false));
 
 const ease = getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() || 'ease-in-out';
@@ -453,6 +487,7 @@ function setIntro(on) {
   if (on === inIntro()) return;
   document.body.classList.toggle('intro', on);
   if (on) {
+    learn.stop();
     openPanel(null);
     map.clearSelection();
     hoverLabel.hidden = true;
@@ -466,8 +501,8 @@ function setIntro(on) {
   }
 }
 
-// Same page, so both links just change the URL and animate between states.
-function linkTo(el, url, on) {
+// Same page, so the links just change the URL and animate between states.
+function linkTo(el, url, on, then) {
   el.href = url;
   el.addEventListener('click', (e) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -475,14 +510,18 @@ function linkTo(el, url, on) {
     if (on === inIntro()) return;
     history.pushState(null, '', url);
     setIntro(on);
+    then?.();
   });
 }
 linkTo($('#enter'), globeUrl, false);
+// Opens the globe with the decks up.
+linkTo($('#learn-link'), globeUrl, false, () => openPanel(learnPanel));
 linkTo($('#home-link'), homeUrl, true);
 addEventListener('popstate', () => setIntro(atHome()));
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (openNow()) openPanel(null);
-  else map.clearSelection();
+  // Not mid-quiz, where it would take the country away.
+  else if (!learn.active()) map.clearSelection();
 });

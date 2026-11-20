@@ -23,6 +23,7 @@
 
     <section class="welcome" aria-label="Welcome">
       <a href="/globe/" id="enter">Open the globe</a>
+      <a href="/globe/" id="learn-link">Learn</a>
     </section>
 
     <div class="scrim" id="scrim" hidden></div>
@@ -49,6 +50,36 @@
       <div class="chips sub" id="region-chips" role="group" aria-label="Region" hidden></div>
       <ul class="country-list" id="country-list"></ul>
       <p class="empty" id="country-empty" hidden>No matches</p>
+    </section>
+
+    <section id="learn" class="panel learn" hidden aria-label="Learn">
+      <div class="panel-head">
+        <span class="label">Learn</span>
+        <span class="count" id="learn-count"></span>
+      </div>
+      <ul class="decks" id="decks"></ul>
+    </section>
+
+    <section id="card" class="card" hidden aria-label="Flashcard">
+      <div class="panel-head">
+        <span class="label" id="card-deck"></span>
+        <span class="count" id="card-count"></span>
+        <button class="link muted" id="card-exit">exit</button>
+      </div>
+      <div class="meter" aria-hidden="true"><i id="card-meter"></i></div>
+      <div class="card-body" id="card-body" data-state="ask">
+        <div class="card-flag" id="card-flag-box"><img id="card-flag" alt="" /></div>
+        <p class="verdict" id="card-verdict" aria-live="polite"></p>
+        <h2 id="card-name"></h2>
+        <p class="sub" id="card-sub"></p>
+        <button class="link muted skip" id="card-skip">I don't know</button>
+        <button class="primary" id="card-next">Next <kbd>space</kbd></button>
+      </div>
+      <div class="card-end" id="card-end" hidden aria-live="polite">
+        <h2 id="end-title"></h2>
+        <p id="end-text"></p>
+        <button class="primary" id="end-btn"></button>
+      </div>
     </section>
 
     <aside id="info" class="info" hidden aria-label="Details" aria-live="polite">

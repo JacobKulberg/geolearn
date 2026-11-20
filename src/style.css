@@ -458,6 +458,181 @@ a:focus-visible {
 
 .scrim { display: none; }
 
+/* learn mode: the deck list, then a flashcard in the sidebar's place */
+
+.learn { width: 280px; }
+.decks {
+  list-style: none;
+  margin: 4px -8px 0;
+  padding: 0;
+}
+.decks button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 1px 12px;
+  width: 100%;
+  padding: 8px;
+  text-align: left;
+  border-radius: 4px;
+}
+.decks button:hover:not(:disabled) { background: var(--bg); }
+.decks .deck-meta {
+  grid-column: 1;
+  font: 11px var(--mono);
+  color: var(--muted);
+}
+.decks .deck-state {
+  grid-row: 1 / 3;
+  grid-column: 2;
+  align-self: center;
+  font: 11px var(--mono);
+  color: var(--accent);
+}
+.decks .final {
+  margin-top: 6px;
+  border-top: 1px dashed var(--line);
+  border-radius: 0 0 4px 4px;
+  padding-top: 12px;
+}
+.decks .final .deck-title { font-weight: 600; }
+.decks button:disabled { cursor: default; }
+.decks button:disabled .deck-title,
+.decks button:disabled .deck-state { color: var(--muted); }
+
+.learning .actions { display: none; }
+
+.card {
+  position: fixed;
+  top: 50%;
+  left: max(var(--pad), env(safe-area-inset-left));
+  width: 280px;
+  padding: 8px 16px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  z-index: 5;
+  transform: translateY(-50%);
+  transition:
+    transform var(--dur) var(--ease),
+    opacity var(--dur) var(--ease),
+    display var(--dur) allow-discrete;
+}
+.card[hidden] {
+  display: none;
+  transform: translate(calc(-100% - 24px), -50%);
+}
+@starting-style {
+  .card:not([hidden]) { transform: translate(calc(-100% - 24px), -50%); }
+}
+.card .panel-head { gap: 12px; }
+.card .count { margin-left: auto; color: var(--muted); }
+
+.meter {
+  height: 3px;
+  margin: 2px 0 14px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.meter i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width var(--dur) var(--ease);
+}
+
+/* One card: a country to find, then the verdict once you've clicked. */
+.card-body {
+  display: flex;
+  flex-direction: column;
+}
+.card-body[hidden] { display: none; }
+
+/* Until you've answered, a blank where the flag goes (the flag would be a
+   clue), so the card keeps its height. */
+.card-flag {
+  display: flex;
+  align-items: center;
+  height: var(--card-flag-h, 120px);
+  margin-bottom: 14px;
+}
+.card-flag[hidden] {
+  display: flex;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+}
+.card-flag[hidden] img { display: none; }
+.card-flag img {
+  display: block;
+  width: min(100%, calc(var(--card-flag-h, 120px) * var(--r, 1.5)));
+  aspect-ratio: var(--r, 1.5);
+  filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
+}
+
+.verdict {
+  margin: 0 0 4px;
+  font: 11px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.card-body[data-state="right"] .verdict { color: var(--accent); }
+.card-body[data-state="wrong"] .verdict { color: #e8817a; }
+
+.card-body h2, .card-end h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.card-body .sub {
+  margin: 4px 0 12px;
+  min-height: 1.4em;
+  font-size: 13px;
+  color: var(--muted);
+}
+/* Asking: "I don't know". Answered: Next. Same height either way. */
+.card-body .skip {
+  align-self: flex-start;
+  min-height: 44px;
+}
+.card-body[data-state="ask"] #card-next,
+.card-body:not([data-state="ask"]) .skip { display: none; }
+
+.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  font: 500 13px var(--mono);
+  color: var(--bg);
+  background: var(--accent);
+  border-radius: 6px;
+  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.primary:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
+.primary:active { transform: scale(0.97); }
+kbd {
+  font: 10px var(--mono);
+  opacity: 0.6;
+}
+@media (hover: none) {
+  kbd { display: none; }
+}
+
+.card-end[hidden] { display: none; }
+.card-end p {
+  margin: 6px 0 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.card-end .primary { width: 100%; }
+
 /* Wide screens: the sidebar docks to the left edge, top to bottom, and the
    map and bars move over to the space beside it, so the selected place is
    never underneath. */
@@ -476,7 +651,32 @@ a:focus-visible {
   }
   .info .panel-head { min-height: 44px; margin-bottom: 10px; }
   /* The map itself stays full size and eases its center over (map.js). */
-  body:has(.info:not([hidden])) .bar { left: var(--side); }
+  body:has(.info:not([hidden])) .bar,
+  .learning .bar { left: var(--side); }
+}
+
+/* Too narrow to sit beside the map: the card is a bottom sheet. */
+@media (max-width: 719px) {
+  .card {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    --card-flag-h: 56px;
+    border-radius: 12px 12px 0 0;
+    border-width: 1px 0 0;
+    padding: 8px max(var(--pad), env(safe-area-inset-right))
+      max(var(--pad), env(safe-area-inset-bottom))
+      max(var(--pad), env(safe-area-inset-left));
+    transform: none;
+  }
+  .card[hidden] { transform: translateY(100%); }
+  @starting-style {
+    .card:not([hidden]) { transform: translateY(100%); }
+  }
+  .card-flag { margin-bottom: 10px; }
+  .learning .toggle { display: none; }
 }
 
 /* phones */
@@ -569,9 +769,12 @@ a:focus-visible {
   /* Going home, wait until the globe has shrunk out of the way (map.js
      INTRO_MS is 1100ms) before fading in; it leaves straight away. */
   transition: opacity var(--dur) var(--ease) 950ms, visibility 0s 950ms;
+  display: flex;
+  gap: 10px;
 }
-#enter {
+.welcome a {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 10px;
   min-height: 52px;
@@ -583,9 +786,16 @@ a:focus-visible {
   text-decoration: none;
   transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
+.welcome a:active { transform: scale(0.97); }
+.welcome a:focus-visible { outline-offset: 4px; }
 #enter:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
-#enter:active { transform: scale(0.97); }
-#enter:focus-visible { outline-offset: 4px; }
+/* Learn: the same size, outlined. */
+#learn-link {
+  color: var(--accent);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+#learn-link:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 
 /* Fade in once the globe has mostly grown; out straight away. */
 .actions, .toggle {
@@ -609,5 +819,5 @@ body:not(.intro) .welcome,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #map, .bar, .panel, .info, .scrim, .welcome, #enter, .actions, .toggle { transition: none; }
+  #map, .bar, .panel, .info, .scrim, .welcome, .welcome a, .actions, .toggle, .card, .meter i { transition: none; }
 }
