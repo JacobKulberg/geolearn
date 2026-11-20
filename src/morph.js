@@ -1,0 +1,270 @@
+// The map partway between the globe and Mercator, for folding one into the
+// other.
+//
+// The flat map is a sheet wrapped onto a sphere. At fold 0 the sheet is
+// equirectangular and the sphere's radius matches it, so wrapping it is
+// exactly the globe. As the fold goes to 1 the sphere's curvature drops to
+// zero while the sheet turns into Mercator, so the globe opens out into the
+// flat map: the far side unrolls in from the left and right edges.
+//
+// Each frame: sheet coordinates (u = longitude from the center, v = latitude
+// easing into Mercator y), wrapped onto a sphere of radius L / c (c = 1 -
+// fold) as angles c·u and c·v, tilted so the center faces the viewer, then
+// projected orthographically. As c goes to 0 that tends to (L·u, L·v): flat.
+//
+// Rings are unwrapped in longitude (when built), so shapes across the far meridian
+// (Russia, Fiji) stay whole instead of splitting at the sheet's edge.
+
+import { decodeArcs, makeDrawer } from './globe.js';
+import { hatchAreas } from './hatch.js';
+
+const RAD = Math.PI / 180;
+const TAU = 2 * Math.PI;
+const MAX_LAT = 89 * RAD;
+const mercY = (p) => Math.log(Math.tan(Math.PI / 4 + Math.max(-MAX_LAT, Math.min(MAX_LAT, p)) / 2));
+// Below this curvature the sphere is drawn as the plane it has become.
+const FLAT_C = 1e-4;
+
+export function createMorphRenderer(topo) {
+  const arcs = decodeArcs(topo);
+
+  // Every ring and line is its own run of vertices, unwrapped from its first.
+  const seqs = [];
+  function addSeq(refs) {
+    const raw = [];
+    refs.forEach((ref, j) => {
+      const arc = ref < 0 ? arcs[~ref].slice().reverse() : arcs[ref];
+      for (let m = j === 0 ? 0 : 1; m < arc.length; m++) raw.push(arc[m]);
+    });
+    return addPoints(raw);
+  }
+  // A ring or line given as [lon, lat] points.
+  function addPoints(raw) {
+    const pts = [];
+    let prev = NaN;
+    for (let [lon, lat] of raw) {
+      if (prev === prev) {
+        while (lon - prev > 180) lon -= 360;
+        while (lon - prev < -180) lon += 360;
+      }
+      pts.push([lon, lat]);
+      prev = lon;
+    }
+    // A ring round a pole (Antarctica) unwraps into an open strip: close it
+    // along the pole instead of straight back across.
+    const span = pts[pts.length - 1][0] - pts[0][0];
+    if (Math.abs(span) > 180) {
+      const pole = pts[0][1] < 0 ? -89 : 89;
+      pts.push([pts[pts.length - 1][0], pole], [pts[0][0], pole], pts[0]);
+    }
+    seqs.push(pts);
+    return seqs.length - 1;
+  }
+  const polys = (geom) => (geom.type === 'Polygon' ? [geom.arcs] : geom.type === 'MultiPolygon' ? geom.arcs : []);
+  const shapeOf = (geom) => polys(geom).map((p) => p.map(addSeq));
+  const land = shapeOf(topo.objects.landFlat);
+  const borders = topo.objects.borders.arcs.map(addSeq);
+  // Every hoverable shape, in the order map.js and globe.js index them.
+  const { countries: cs, disputed: ds, territories: ts, other: os } = topo.objects;
+  const shapes = [...cs.geometries, ...ds.geometries, ...ts.geometries, ...os.geometries].map(shapeOf);
+  const disputed = shapes.slice(cs.geometries.length, cs.geometries.length + ds.geometries.length).flat();
+  const antarctica = shapes.slice(shapes.length - os.geometries.length).flat();
+  const hatch = hatchAreas(ds.geometries.map((g) => g.properties.bounds)).map(({ width, lines }) => ({
+    width,
+    lines: lines.map(addPoints),
+  }));
+
+  // The graticule, in sheet longitude already: parallels run across the
+  // whole sheet; meridians are placed for the center each frame.
+  const parallels = [];
+  for (let lat = -80; lat <= 80; lat += 10) {
+    const line = [];
+    for (let lon = -180; lon <= 180; lon += 5) line.push([lon, lat]);
+    parallels.push(seqs.push(line) - 1);
+  }
+  const meridians = [];
+
+  for (let lon = -180; lon < 180; lon += 10) {
+    const line = [];
+    for (let lat = -80; lat <= 80; lat += 5) line.push([lon, lat]);
+    meridians.push(seqs.push(line) - 1);
+  }
+  const isParallel = new Uint8Array(seqs.length);
+  for (const s of parallels) isParallel[s] = 1;
+
+  let n = 0;
+  for (const s of seqs) n += s.length;
+  const LON = new Float64Array(n);
+  const LAT = new Float64Array(n);
+  const MY = new Float64Array(n);
+  const start = new Int32Array(seqs.length);
+  const mid = new Float64Array(seqs.length);
+  const idx = [];
+  let o = 0;
+  seqs.forEach((pts, s) => {
+    start[s] = o;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const [lon, lat] of pts) {
+      LON[o] = lon * RAD;
+      LAT[o] = lat * RAD;
+      MY[o] = mercY(lat * RAD);
+      lo = Math.min(lo, lon);
+      hi = Math.max(hi, lon);
+      o++;
+    }
+    mid[s] = ((lo + hi) / 2) * RAD;
+    idx.push(Int32Array.from({ length: pts.length }, (_, m) => start[s] + m));
+  });
+
+  const E = new Float64Array(n);
+  const N = new Float64Array(n);
+  const D = new Float64Array(n);
+  const A = new Float64Array(n);
+  const draw = makeDrawer(E, N, D, A);
+
+  // The view: center [lon, lat] (degrees) pinned at screen point (x, y),
+  // length scale L (px per radian), fold 0 (globe) to 1 (Mercator).
+  let lon0 = 0;
+  let c = 1;
+  let e = 0;
+  let L = 1;
+  let R = 1;
+  let ct = 1;
+  let st = 0;
+  let vc = 0;
+  let px = 0;
+  let py = 0;
+
+  function view(v) {
+    lon0 = v.lon * RAD;
+    e = v.fold;
+    c = 1 - e;
+    L = v.scale;
+    const p0 = v.lat * RAD;
+    // The tilt that brings the center to the front.
+    vc = (1 - e) * p0 + e * mercY(p0);
+    ct = Math.cos(c * vc);
+    st = Math.sin(c * vc);
+    R = c > FLAT_C ? L / c : L;
+    px = v.x;
+    py = v.y;
+    draw.view(px, py, R);
+  }
+
+  // Fills the buffers for one sequence, shifted by `copy` worlds.
+  function project(s, copy) {
+    // Parallels already span the sheet; everything else goes to the copy of
+    // the world nearest the center, plus `copy`.
+    const off = isParallel[s] ? 0 : (Math.round((lon0 - mid[s]) / TAU) + copy) * TAU - lon0;
+    const end = start[s] + seqs[s].length;
+    const flat = c <= FLAT_C;
+    for (let i = start[s]; i < end; i++) {
+      const u = LON[i] + off;
+      const v = (1 - e) * LAT[i] + e * MY[i];
+      if (flat) {
+        E[i] = u;
+        N[i] = v - vc;
+        D[i] = 1;
+        A[i] = 0;
+        continue;
+      }
+      const a = u * c;
+      const b = v * c;
+      const cb = Math.cos(b);
+      const X = cb * Math.sin(a);
+      const Y = Math.sin(b);
+      const Z = cb * Math.cos(a);
+      const n2 = Y * ct - Z * st;
+      E[i] = X;
+      N[i] = n2;
+      D[i] = Y * st + Z * ct;
+      A[i] = Math.atan2(-n2, X);
+    }
+  }
+
+  function fillPolys(ctx, list, copy) {
+    for (const poly of list) {
+      for (const s of poly) project(s, copy);
+      draw.polygon(
+        ctx,
+        poly.map((s) => idx[s]),
+      );
+    }
+  }
+
+  return {
+    view,
+    // How many world copies either side are needed to cover `width` px.
+    // Copy k spans sheet angles up to (2k + 1)·π·c; past 3π/2 it would come
+    // round to the front again, so it waits until the sheet is flat enough.
+    copies(width) {
+      const fit = c > FLAT_C ? Math.floor((1.5 / c - 1) / 2) : Infinity;
+      return Math.max(0, Math.min(3, fit, Math.ceil(width / (TAU * L))));
+    },
+    fillLand(ctx, copy = 0) {
+      fillPolys(ctx, land, copy);
+    },
+    fillAntarctica(ctx, copy = 0) {
+      fillPolys(ctx, antarctica, copy);
+    },
+    fillCountry(ctx, index, copy = 0) {
+      fillPolys(ctx, shapes[index], copy);
+    },
+    fillDisputed(ctx, copy = 0) {
+      fillPolys(ctx, disputed, copy);
+    },
+    // Calls stroke(width) after building each area's stripes (all copies).
+    strokeHatch(ctx, copies, stroke) {
+      for (const area of hatch) {
+        ctx.beginPath();
+        for (let k = -copies; k <= copies; k++) {
+          for (const s of area.lines) {
+            project(s, k);
+            draw.line(ctx, idx[s]);
+          }
+        }
+        stroke(area.width);
+      }
+    },
+    strokeBorders(ctx, copy = 0) {
+      for (const s of borders) {
+        project(s, copy);
+        draw.line(ctx, idx[s]);
+      }
+    },
+    strokeGraticule(ctx) {
+      for (const s of parallels.concat(meridians)) {
+        project(s, 0);
+        draw.line(ctx, idx[s]);
+      }
+    },
+    // The sphere's radius on screen.
+    radius: () => R,
+    // Screen point of [lon, lat] (degrees) in world copy `copy`, or null if
+    // it's round the back.
+    point(lon, lat, copy = 0) {
+      let u = lon * RAD - lon0;
+      u -= Math.round(u / TAU) * TAU;
+      u += copy * TAU;
+      const p = lat * RAD;
+      const v = (1 - e) * p + e * mercY(p);
+      let x;
+      let y;
+      if (c <= FLAT_C) {
+        x = u;
+        y = v - vc;
+      } else {
+        const a = u * c;
+        const b = v * c;
+        const cb = Math.cos(b);
+        const Z = cb * Math.cos(a);
+        const Y = Math.sin(b);
+        if (Y * st + Z * ct <= 0) return null;
+        x = cb * Math.sin(a);
+        y = Y * ct - Z * st;
+      }
+      return [px + R * x, py - R * y];
+    },
+  };
+}

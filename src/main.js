@@ -492,12 +492,9 @@ function setIntro(on) {
     map.clearSelection();
     hoverLabel.hidden = true;
     map.setIntro(true);
-  } else if (savedMode() === 'flat') {
-    // Mercator can't grow out of a little globe: cross-fade straight to it.
-    map.setIntro(false, { animate: false });
-    map.setMode('flat');
   } else {
-    map.setIntro(false);
+    // In Mercator, map.js unfolds the little globe into the flat map.
+    map.setIntro(false, { flat: savedMode() === 'flat' });
   }
 }
 

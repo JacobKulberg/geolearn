@@ -11,6 +11,7 @@ import { mix, rgba } from './color.js';
 import { fullName } from './names.js';
 import { createGlobeRenderer } from './globe.js';
 import { createFlatPaths } from './flat.js';
+import { createMorphRenderer } from './morph.js';
 import { hatchAreas } from './hatch.js';
 
 export const BG = '#101211';
@@ -73,6 +74,17 @@ const INTRO_MS = 1100;
 // Island dots grow in between INTRO_K and this zoom, so the tiny globe isn't
 // covered in them.
 const DOTS_FULL_K = 0.6;
+const GLOBE_MIN_K = 0.6;
+const GLOBE_MAX_K = 16;
+const FLAT_MAX_K = 40;
+// Opening into Mercator, the globe grows over the first MORPH_ZOOM_END of
+// MORPH_MS and unfolds from MORPH_FOLD_START on; going home runs it backwards,
+// so it folds up and then shrinks.
+const MORPH_MS = 1400;
+// Switching between the globe and Mercator.
+const TOGGLE_MS = 1000;
+const MORPH_ZOOM_END = 0.6;
+const MORPH_FOLD_START = 0.3;
 
 // Runs fn when the browser is idle (or soon, where requestIdleCallback is
 // missing), so optional setup never delays the first frame.
@@ -125,6 +137,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // Only used for hit testing (invert); drawing goes through getGlobe().
   const ortho = geoOrthographic().clipAngle(90);
   const merc = geoMercator();
+
+  let morphR = null;
+  const getMorph = () => (morphR ??= createMorphRenderer(topo));
 
   let flatPaths = null;
   const getFlatPaths = () => (flatPaths ??= createFlatPaths(topo, UNIT));
@@ -193,6 +208,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   let spinning = !reducedMotion;
   // The zoom the intro animation is heading for, while it runs.
   let introTarget = null;
+  // The fold between the globe and Mercator, while it runs: how far along
+  // (0 globe, 1 flat), which way, and the [lon, lat] it's centered on.
+  let morph = null;
   let anim = null;
   // How far along the current fly-to is, 0 to 1.
   let flight = 1;
@@ -254,7 +272,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = BG;
     ctx.fillRect(0, 0, w, h);
-    if (mode === 'globe') renderGlobe();
+    if (morph) renderMorph();
+    else if (mode === 'globe') renderGlobe();
     else renderFlat();
   }
 
@@ -616,8 +635,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     return out;
   }
 
-  function drawDots(dots) {
-    const scale = mode === 'globe' ? smoothstep(INTRO_K, DOTS_FULL_K, globe.k) : 1;
+  function drawDots(dots, scale = mode === 'globe' ? smoothstep(INTRO_K, DOTS_FULL_K, globe.k) : 1) {
     if (!scale) return;
     ctx.lineWidth = 1.5 * scale;
     ctx.strokeStyle = BG;
@@ -682,6 +700,11 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       if (anim(now)) anim = null;
       needsRender = active = true;
     }
+    if (morph) {
+      morph.p = clamp(morph.p + (morph.dir * dt) / morph.ms, 0, 1);
+      if (morph.p === (morph.dir > 0 ? 1 : 0)) endMorph();
+      needsRender = active = true;
+    }
     // The reveal starts partway through the fly-to, once the place is nearly
     // in view and the motion is easing out, and once the data is in.
     if (reveal && reveal.t0 === null && (!anim || flight >= REVEAL_AT) && admin) {
@@ -702,7 +725,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
     // Re-hit-test the resting mouse whenever the mouse moved or the view
     // changed underneath it (spin, fly-to, inertia, wheel zoom).
-    if (mouse && !pointers.size && (mouseMoved || needsRender)) {
+    if (mouse && !pointers.size && !morph && (mouseMoved || needsRender)) {
       const [x, y] = mouse;
       const c = hitTest(x, y);
       if (c !== hover) {
@@ -757,7 +780,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       const edge = Math.hypot(px - midX(), py - h / 2) / proj.scale();
       const weight = 1 - smoothstep(0.7, 0.95, edge);
       const before = weight > 0 ? proj.invert([px, py]) : null;
-      globe.k = clamp(k, 0.6, 16);
+      globe.k = clamp(k, GLOBE_MIN_K, GLOBE_MAX_K);
       if (before && Number.isFinite(before[0])) {
         proj = projection();
         const s = proj(before);
@@ -766,7 +789,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         if (s) pan((px - s[0]) * weight, (py - s[1]) * weight);
       }
     } else {
-      const k1 = clamp(k, flatMinK(), 40);
+      const k1 = clamp(k, flatMinK(), FLAT_MAX_K);
       const r = k1 / flat.k;
       flat.cx = px - (px - flat.cx) * r;
       flat.cy = py - (py - flat.cy) * r;
@@ -823,6 +846,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   // Centers on [lon, lat], zooming out to kFit if zoomed in further.
   function flyToPoint([lon, lat], kFit) {
+    // Picked mid-fold: finish it, so the flight runs in the view it ends in.
+    if (morph) endMorph();
     const k0 = currentK();
     // Picked while the globe is still growing from the home page: aim for the
     // size it was growing to, not the size it has reached so far.
@@ -898,12 +923,18 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // Shrinks the globe to the home page's size (on) or grows it back to full
   // size (off), spinning all the while. The caller clears the selection and
   // blocks input while it's on.
-  function setIntro(on, { animate = true } = {}) {
+  // `flat` opens into Mercator instead: the little globe grows and unfolds
+  // into the flat map, and folds back up and shrinks on the way home.
+  function setIntro(on, { animate = true, flat = false } = {}) {
     if (on === intro) return;
     intro = on;
     hover = null;
     inertia = null;
-    if (on && mode === 'flat') setMode('globe', { animate: false });
+    if (morph && !morph.intro) endMorph();
+    if (morph || (on ? mode === 'flat' : flat)) {
+      startMorph(on ? -1 : 1, animate, { intro: true });
+      return;
+    }
     spinning = !reducedMotion;
     const k0 = globe.k;
     const k1 = on ? INTRO_K : 1;
@@ -925,6 +956,179 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       return t >= 1;
     };
     schedule();
+  }
+
+  // ---------- folding between the globe and Mercator ----------
+
+  // Runs the fold towards Mercator (dir 1) or the globe (dir -1): between the
+  // home page's little globe and the map (`intro`), or between the two views
+  // of the map, each keeping its own zoom. Called again partway through the
+  // same kind of fold, it turns round from where it is.
+  function startMorph(dir, animate, { intro: home = false } = {}) {
+    if (morph && morph.intro !== home) endMorph();
+    if (!morph) {
+      anim = null;
+      introTarget = null;
+      if (dir > 0) {
+        const lon = -globe.rot[0];
+        const lat = -globe.rot[1];
+        // The same zoom number in both views keeps k = 1 the whole world.
+        if (!home) flat.k = clamp(globe.k, flatMinK(), FLAT_MAX_K);
+        centerFlatOn([lon, lat]);
+        morph = { p: 0, lon, lat, globeK: home ? INTRO_K : globe.k };
+      } else {
+        const [lon, lat] = screenCenter() ?? [0, 0];
+        const la = clamp(lat, -70, 70);
+        globe.rot = [-lon, -la];
+        morph = { p: 1, lon, lat: la, globeK: home ? INTRO_K : clamp(flat.k, GLOBE_MIN_K, GLOBE_MAX_K) };
+      }
+      morph.intro = home;
+      morph.ms = home ? MORPH_MS : TOGGLE_MS;
+    }
+    morph.dir = dir;
+    stopMotion();
+    hover = null;
+    if (!animate || reducedMotion) morph.p = dir > 0 ? 1 : 0;
+    if (morph.p === (dir > 0 ? 1 : 0)) endMorph();
+    else invalidate();
+  }
+
+  function endMorph() {
+    const toFlat = morph.dir > 0;
+    if (!toFlat) globe.k = morph.globeK;
+    else if (morph.intro) globe.k = 1;
+    spinning = !toFlat && morph.intro && !reducedMotion;
+    morph = null;
+    mode = toFlat ? 'flat' : 'globe';
+    invalidate();
+  }
+
+  function renderMorph() {
+    const m = getMorph();
+    const p = morph.p;
+    // From the home page the globe grows first and then unfolds; between the
+    // views both happen together.
+    const [zoomEnd, foldStart] = morph.intro ? [MORPH_ZOOM_END, MORPH_FOLD_START] : [1, 0];
+    const zoom = easeInOut(clamp(p / zoomEnd, 0, 1));
+    const fold = easeInOut(clamp((p - foldStart) / (1 - foldStart), 0, 1));
+    const r0 = globeRadius() * morph.globeK;
+    const s1 = flatBase() * flat.k;
+    const L = r0 * Math.pow(s1 / r0, zoom);
+    // Where the center lands on the flat map (its latitude may be clamped).
+    const yFlat = flat.cy - s1 * mercY(morph.lat);
+    const y = h / 2 + (yFlat - h / 2) * fold;
+    m.view({ lon: morph.lon, lat: morph.lat, scale: L, fold, x: midX(), y });
+    const globeness = 1 - fold;
+
+    // The graticule and outline belong to the globe and fade as it opens.
+    if (globeness > 0) {
+      ctx.globalAlpha = globeness;
+      ctx.beginPath();
+      m.strokeGraticule(ctx);
+      ctx.strokeStyle = colors.faint;
+      ctx.lineWidth = 0.5;
+      ctx.stroke();
+      ctx.globalAlpha = clamp(1 - fold * 2, 0, 1);
+      ctx.beginPath();
+      ctx.arc(midX(), y, m.radius(), 0, 2 * Math.PI);
+      ctx.strokeStyle = colors.edge;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    const copies = m.copies(w);
+    const fill = (draw, color) => {
+      ctx.beginPath();
+      for (let k = -copies; k <= copies; k++) draw(k);
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+
+    fill((k) => m.fillLand(ctx, k), landColor());
+
+    // The flat map leaves Antarctica out: it fades as soon as the globe
+    // starts to open, before Mercator stretches it.
+    const ice = 1 - smoothstep(0, 0.2, fold);
+    if (ice > 0) {
+      ctx.globalAlpha = ice;
+      ctx.beginPath();
+      m.fillAntarctica(ctx);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    for (const [cs, key] of quizGroups) {
+      fill((k) => {
+        for (const c of cs) m.fillCountry(ctx, c.index, k);
+      }, colors[key]);
+    }
+    for (const [c, color] of highlights()) fill((k) => m.fillCountry(ctx, c.index, k), color);
+
+    const rv = revealState();
+    if (rv?.lines.length && !quiz) {
+      ctx.save();
+      ctx.beginPath();
+      for (let k = -copies; k <= copies; k++) m.fillCountry(ctx, rv.c.index, k);
+      ctx.clip();
+      ctx.beginPath();
+      for (let k = -copies; k <= copies; k++) {
+        const pt = (Ln, i) =>
+          m.point(Math.atan2(Ln.Y[i], Ln.X[i]) / RAD, Math.asin(clamp(Ln.Z[i], -1, 1)) / RAD, k);
+        for (const Ln of rv.lines) trace(Ln, rv.elapsed, pt);
+      }
+      ctx.strokeStyle = colors.province;
+      ctx.lineWidth = 1;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    for (let k = -copies; k <= copies; k++) m.fillDisputed(ctx, k);
+    ctx.clip();
+    ctx.strokeStyle = colors.hatch;
+    ctx.lineCap = 'butt';
+    m.strokeHatch(ctx, copies, (width) => {
+      ctx.lineWidth = L * width * RAD;
+      ctx.stroke();
+    });
+    ctx.restore();
+
+    ctx.beginPath();
+    for (let k = -copies; k <= copies; k++) m.strokeBorders(ctx, k);
+    ctx.strokeStyle = BG;
+    ctx.lineWidth = BORDER;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Island dots for shapes too small to see. Opening from the home page
+    // they grow in, as they do when the globe grows.
+    const basePx = L * RAD;
+    const dots = [];
+    for (const c of countries) {
+      if (!c.dot) continue;
+      const stretch = 1 + (1 / Math.cos(c.focus[1] * RAD) - 1) * fold;
+      if (c.size * basePx * stretch >= DOT_BELOW) continue;
+      for (let k = -copies; k <= copies; k++) {
+        const pt = m.point(c.focus[0], c.focus[1], k);
+        if (pt) dots.push([c, pt[0], pt[1]]);
+      }
+    }
+    drawDots(dots, morph.intro ? fold : 1);
+
+    if (rv && !quiz) {
+      const spots = [];
+      for (const cap of rv.capitals) {
+        for (let k = -copies; k <= copies; k++) {
+          const pt = m.point(cap.lon, cap.lat, k);
+          if (pt) spots.push([cap, pt[0], pt[1]]);
+        }
+      }
+      drawCapitals(rv, spots);
+    }
   }
 
   function stopMotion() {
@@ -1009,7 +1213,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   }
 
   // No dragging or zooming on the home page's globe, nor while it grows.
-  const introBusy = () => intro || introTarget !== null;
+  const introBusy = () => intro || introTarget !== null || morph !== null;
 
   canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -1182,30 +1386,25 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     invalidate();
   }
 
+  // Switching views folds the globe out into Mercator, or Mercator back up
+  // into the globe.
   function setMode(next, { animate = true } = {}) {
+    const dir = next === 'flat' ? 1 : -1;
+    // Partway through a switch, turn it round.
+    if (morph && !morph.intro) return startMorph(dir, animate);
+    if (morph) endMorph();
     if (next === mode) return;
-    const center = screenCenter();
-    const apply = () => {
-      stopMotion();
-      hover = null;
-      mode = next;
-      if (center) {
-        if (mode === 'globe') globe.rot = [-center[0], -clamp(center[1], -70, 70)];
-        else centerFlatOn(center);
-      }
-      render();
-    };
-    if (!animate || reducedMotion) return apply();
-    canvas.classList.add('fading');
-    setTimeout(() => {
-      apply();
-      canvas.classList.remove('fading');
-    }, 160);
+    startMorph(dir, animate);
   }
+
 
   setAccent(accent);
   schedule();
-  whenIdle(() => (mode === 'globe' ? flatGeometry() : getGlobe()));
+  whenIdle(() => {
+    if (mode === 'globe') flatGeometry();
+    else getGlobe();
+    getMorph();
+  });
 
   return {
     setAccent,

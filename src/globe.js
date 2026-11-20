@@ -20,7 +20,7 @@ const MIN_STEP2 = 0.5 * 0.5;
 
 const wrap = (d) => (d > Math.PI ? d - TAU : d < -Math.PI ? d + TAU : d);
 
-function decodeArcs(topo) {
+export function decodeArcs(topo) {
   const t = topo.transform;
   return topo.arcs.map((arc) => {
     let x = 0;
@@ -51,90 +51,12 @@ function graticuleLines(step = 10, res = 5) {
   return lines;
 }
 
-export function createGlobeRenderer(topo) {
-  const topoArcs = decodeArcs(topo);
-  const extra = graticuleLines();
-  const hatchSets = hatchAreas(topo.objects.disputed.geometries.map((g) => g.properties.bounds));
-  const hatchLines = hatchSets.flatMap((a) => a.lines);
-  const all = topoArcs.concat(extra, hatchLines);
-
-  let n = 0;
-  for (const a of all) n += a.length;
-
-  // Unit vectors, one per vertex.
-  const X = new Float64Array(n);
-  const Y = new Float64Array(n);
-  const Z = new Float64Array(n);
-  const start = new Int32Array(all.length);
-  const len = new Int32Array(all.length);
-
-  let o = 0;
-  all.forEach((arc, i) => {
-    start[i] = o;
-    len[i] = arc.length;
-    for (const [lon, lat] of arc) {
-      const l = lon * RAD;
-      const p = lat * RAD;
-      const cp = Math.cos(p);
-      X[o] = cp * Math.cos(l);
-      Y[o] = cp * Math.sin(l);
-      Z[o] = Math.sin(p);
-      o++;
-    }
-  });
-
-  // Per-frame buffers: view-space east/north coordinates, depth, and the
-  // screen-space angle around the globe center.
-  const E = new Float64Array(n);
-  const N = new Float64Array(n);
-  const D = new Float64Array(n);
-  const A = new Float64Array(n);
-
-  // Turn a ring or line made of topojson arc references into a flat list of
-  // vertex indices. Negative references are reversed arcs; shared endpoints
-  // between consecutive arcs are emitted once.
-  function sequence(refs) {
-    const out = [];
-    refs.forEach((ref, j) => {
-      const rev = ref < 0;
-      const i = rev ? ~ref : ref;
-      const s = start[i];
-      const l = len[i];
-      for (let m = j === 0 ? 0 : 1; m < l; m++) out.push(rev ? s + l - 1 - m : s + m);
-    });
-    return Int32Array.from(out);
-  }
-
-  const polygonsOf = (geom) => {
-    if (geom.type === 'Polygon') return [geom.arcs.map(sequence)];
-    if (geom.type === 'MultiPolygon') return geom.arcs.map((poly) => poly.map(sequence));
-    return [];
-  };
-
-  // Hoverable shapes: countries, then disputed areas, then territories, then
-  // other places (Antarctica), matching the indices map.js assigns.
-  const disputedGeoms = topo.objects.disputed.geometries;
-  const geoms = topo.objects.countries.geometries.concat(
-    disputedGeoms,
-    topo.objects.territories.geometries,
-    topo.objects.other.geometries,
-  );
-  // Merged land and the shared-border mesh are precomputed by build-data.
-  const land = polygonsOf(topo.objects.land);
-  const borders = topo.objects.borders.arcs.map(sequence);
-  const countries = geoms.map(polygonsOf);
-  const disputed = disputedGeoms.flatMap(polygonsOf);
-  const rawLine = (i) => Int32Array.from({ length: len[i] }, (_, m) => start[i] + m);
-  const graticule = extra.map((_, k) => rawLine(topoArcs.length + k));
-  // Per disputed area: its stripe width (degrees) and stripe vertex indices.
-  let nextHatch = topoArcs.length + extra.length;
-  const hatch = hatchSets.map(({ width, lines }) => ({
-    width,
-    lines: lines.map(() => rawLine(nextHatch++)),
-  }));
-
-  // ---------- per-frame state ----------
-
+// Draws rings and lines from per-vertex view-space buffers: E (east) and N
+// (north) in units of the radius, D the depth (> 0 in front), A the screen
+// angle around the center. Points behind are pushed out to the rim and runs
+// of them drawn as rim arcs, which gives correct horizon clipping for fills.
+// Shared by the globe and the globe-to-Mercator fold (morph.js).
+export function makeDrawer(E, N, D, A) {
   let cx = 0;
   let cy = 0;
   let R = 1;
@@ -162,33 +84,6 @@ export function createGlobeRenderer(topo) {
     ctx.lineTo(x, y);
     lx = x;
     ly = y;
-  }
-
-  function project(centerLon, centerLat, radius, x, y) {
-    cx = x;
-    cy = y;
-    R = radius;
-    const l = centerLon * RAD;
-    const p = centerLat * RAD;
-    const sl = Math.sin(l);
-    const cl = Math.cos(l);
-    const sp = Math.sin(p);
-    const cp = Math.cos(p);
-    const nx = -sp * cl;
-    const ny = -sp * sl;
-    const dx = cp * cl;
-    const dy = cp * sl;
-    for (let i = 0; i < n; i++) {
-      const x0 = X[i];
-      const y0 = Y[i];
-      const z0 = Z[i];
-      const e = -sl * x0 + cl * y0;
-      const nn = nx * x0 + ny * y0 + cp * z0;
-      E[i] = e;
-      N[i] = nn;
-      D[i] = dx * x0 + dy * y0 + sp * z0;
-      A[i] = Math.atan2(-nn, e);
-    }
   }
 
   // Angle on the rim where the segment p→q crosses the horizon.
@@ -297,6 +192,129 @@ export function createGlobeRenderer(topo) {
       }
       p = q;
       front = qFront;
+    }
+  }
+
+  return {
+    // The sphere's center and radius on screen.
+    view(x, y, radius) {
+      cx = x;
+      cy = y;
+      R = radius;
+    },
+    ring,
+    polygon,
+    line,
+  };
+}
+
+export function createGlobeRenderer(topo) {
+  const topoArcs = decodeArcs(topo);
+  const extra = graticuleLines();
+  const hatchSets = hatchAreas(topo.objects.disputed.geometries.map((g) => g.properties.bounds));
+  const hatchLines = hatchSets.flatMap((a) => a.lines);
+  const all = topoArcs.concat(extra, hatchLines);
+
+  let n = 0;
+  for (const a of all) n += a.length;
+
+  // Unit vectors, one per vertex.
+  const X = new Float64Array(n);
+  const Y = new Float64Array(n);
+  const Z = new Float64Array(n);
+  const start = new Int32Array(all.length);
+  const len = new Int32Array(all.length);
+
+  let o = 0;
+  all.forEach((arc, i) => {
+    start[i] = o;
+    len[i] = arc.length;
+    for (const [lon, lat] of arc) {
+      const l = lon * RAD;
+      const p = lat * RAD;
+      const cp = Math.cos(p);
+      X[o] = cp * Math.cos(l);
+      Y[o] = cp * Math.sin(l);
+      Z[o] = Math.sin(p);
+      o++;
+    }
+  });
+
+  // Per-frame buffers: view-space east/north coordinates, depth, and the
+  // screen-space angle around the globe center.
+  const E = new Float64Array(n);
+  const N = new Float64Array(n);
+  const D = new Float64Array(n);
+  const A = new Float64Array(n);
+
+  // Turn a ring or line made of topojson arc references into a flat list of
+  // vertex indices. Negative references are reversed arcs; shared endpoints
+  // between consecutive arcs are emitted once.
+  function sequence(refs) {
+    const out = [];
+    refs.forEach((ref, j) => {
+      const rev = ref < 0;
+      const i = rev ? ~ref : ref;
+      const s = start[i];
+      const l = len[i];
+      for (let m = j === 0 ? 0 : 1; m < l; m++) out.push(rev ? s + l - 1 - m : s + m);
+    });
+    return Int32Array.from(out);
+  }
+
+  const polygonsOf = (geom) => {
+    if (geom.type === 'Polygon') return [geom.arcs.map(sequence)];
+    if (geom.type === 'MultiPolygon') return geom.arcs.map((poly) => poly.map(sequence));
+    return [];
+  };
+
+  // Hoverable shapes: countries, then disputed areas, then territories, then
+  // other places (Antarctica), matching the indices map.js assigns.
+  const disputedGeoms = topo.objects.disputed.geometries;
+  const geoms = topo.objects.countries.geometries.concat(
+    disputedGeoms,
+    topo.objects.territories.geometries,
+    topo.objects.other.geometries,
+  );
+  // Merged land and the shared-border mesh are precomputed by build-data.
+  const land = polygonsOf(topo.objects.land);
+  const borders = topo.objects.borders.arcs.map(sequence);
+  const countries = geoms.map(polygonsOf);
+  const disputed = disputedGeoms.flatMap(polygonsOf);
+  const rawLine = (i) => Int32Array.from({ length: len[i] }, (_, m) => start[i] + m);
+  const graticule = extra.map((_, k) => rawLine(topoArcs.length + k));
+  // Per disputed area: its stripe width (degrees) and stripe vertex indices.
+  let nextHatch = topoArcs.length + extra.length;
+  const hatch = hatchSets.map(({ width, lines }) => ({
+    width,
+    lines: lines.map(() => rawLine(nextHatch++)),
+  }));
+
+  const draw = makeDrawer(E, N, D, A);
+  const { polygon, line } = draw;
+
+  function project(centerLon, centerLat, radius, x, y) {
+    draw.view(x, y, radius);
+    const l = centerLon * RAD;
+    const p = centerLat * RAD;
+    const sl = Math.sin(l);
+    const cl = Math.cos(l);
+    const sp = Math.sin(p);
+    const cp = Math.cos(p);
+    const nx = -sp * cl;
+    const ny = -sp * sl;
+    const dx = cp * cl;
+    const dy = cp * sl;
+    for (let i = 0; i < n; i++) {
+      const x0 = X[i];
+      const y0 = Y[i];
+      const z0 = Z[i];
+      const e = -sl * x0 + cl * y0;
+      const nn = nx * x0 + ny * y0 + cp * z0;
+      E[i] = e;
+      N[i] = nn;
+      D[i] = dx * x0 + dy * y0 + sp * z0;
+      A[i] = Math.atan2(-nn, e);
     }
   }
 

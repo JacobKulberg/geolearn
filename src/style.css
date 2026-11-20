@@ -50,10 +50,8 @@ button:focus-visible, input:focus-visible {
   display: block;
   touch-action: none;
   cursor: grab;
-  transition: opacity 160ms var(--ease);
 }
 #map.dragging { cursor: grabbing; }
-#map.fading { opacity: 0; }
 
 /* bars */
 
