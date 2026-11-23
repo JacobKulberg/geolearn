@@ -23,8 +23,15 @@ const BASE = `${import.meta.env.BASE_URL}detail/`;
 const MAX_INFLIGHT = 6;
 // Decoded tiles kept around for panning back.
 const KEEP = 400;
-// Tiles of the next level are fetched ahead from this fraction of its zoom,
-// so crossing the threshold usually finds them ready.
+// Each level is thinned so what it leaves out is about a pixel at the next
+// level's zoom, which is just enough to see: switching right there makes the
+// coastlines visibly sharpen. So the map switches to a finer level from this
+// fraction of its zoom, while the coarser one's error is still well under a
+// pixel. (Not for the first level: below it world.json is far cheaper to
+// draw.)
+const LEAD = 0.55;
+// Tiles of the next level are fetched ahead from this fraction of the zoom it
+// is switched to at, so crossing the threshold usually finds them ready.
 const PREFETCH = 0.7;
 // A tile that failed to download (offline, say) is tried again after this
 // long (ms); meanwhile the map draws a shallower level or world.json there.
@@ -39,7 +46,12 @@ export function createDetail({ disputed, onLoad }) {
   const disputedSet = new Set(disputed);
   const unit = INDEX.unit;
 
-  const levels = INDEX.levels.map(({ minPx, tile, margin, has, cover }, li) => {
+  let prevPx = 0;
+  const levels = INDEX.levels.map(({ minPx: built, tile, margin, has, cover }, li) => {
+    // The coarse levels are closer together than 1 / LEAD: each still gets a
+    // range of its own.
+    const minPx = li ? Math.max(built * LEAD, prevPx * 1.5) : built;
+    prevPx = minPx;
     const nx = Math.round(360 / tile);
     const ny = Math.round(180 / tile);
     let exists;

@@ -34,7 +34,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { geoArea, geoCentroid, geoContains } from 'd3-geo';
-import { feature, mesh, neighbors } from 'topojson-client';
+import { feature, mesh } from 'topojson-client';
 import { topology } from 'topojson-server';
 import { planarTriangleArea, presimplify, simplify } from 'topojson-simplify';
 import { createRequire } from 'node:module';
@@ -498,67 +498,53 @@ const hiresFeatures = hires.map(({ code, geometry }) => {
 });
 if (unknown.size) console.log(`land only (no place in the app): ${[...unknown].join(' ')}`);
 
-// Small places are drawn from their OpenStreetMap shapes at every level,
-// simplified to each, not just at street level: Natural Earth has Tuvalu's
-// atolls as a few blobs and Vatican City as a 110 m square round St Peter's,
-// so the dot and capital star would sit off the real place. A place with a
-// land border has its OpenStreetMap shape cut out of its neighbours (Italy
-// round Vatican City), so the border between them still matches; whatever of
-// Natural Earth's version of it falls outside goes to its largest neighbour.
+// Inside the street-level areas the 1:10m levels are drawn from the
+// OpenStreetMap shapes too, for every place there, simplified to each level.
+// Natural Earth has Tuvalu's atolls as a few blobs and Vatican City as a 110 m
+// square round St Peter's (so the dot and capital star would sit off the real
+// place), and its borders and coasts run differently from OpenStreetMap's
+// (France and Spain round Andorra): zooming in to street level would visibly
+// swap one for the other. Outside the areas it stays Natural Earth; the two
+// meet at the areas' edges, at least half a screen from any small place at the
+// zoom where street-level detail starts.
 const asFeature = ({ shape, geometry }) => ({ type: 'Feature', properties: { shape }, geometry });
-const adjacent = new Map(); // shape -> shapes it shares a border with
-{
-  // topology() rewrites what it's given, hence the copies.
-  const t = topology({ units: { type: 'FeatureCollection', features: structuredClone(features.map(asFeature)) } });
-  const gs = t.objects.units.geometries;
-  neighbors(gs).forEach((ns, i) => {
-    for (const j of ns) {
-      const [a, b] = [shapeOf(gs[i]), shapeOf(gs[j])];
-      if (a === b) continue;
-      if (!adjacent.has(a)) adjacent.set(a, new Set());
-      adjacent.get(a).add(b);
-    }
-  });
-}
 const polysOf = (g) => (g.type === 'Polygon' ? [g.coordinates] : g.coordinates);
 const multi = (gs) => ({ type: 'MultiPolygon', coordinates: gs.flatMap(polysOf) });
 const osmShape = new Map(); // small shape -> its OpenStreetMap geometry
+const osmAny = new Map(); // shape (or -1) -> its OpenStreetMap land in the areas
 for (const f of hiresFeatures) {
   const i = f.properties.shape;
-  if (i < 0 || coarse[i].properties.size >= SMALL) continue;
-  osmShape.set(i, multi([...(osmShape.has(i) ? [osmShape.get(i)] : []), f.geometry]));
+  osmAny.set(i, [...(osmAny.get(i) ?? []), f.geometry]);
+  if (i >= 0 && coarse[i].properties.size < SMALL) osmShape.set(i, multi(osmAny.get(i)));
 }
-const neGeometry = (i) => multi(features.filter((f) => f.shape === i).map((f) => f.geometry));
+const boxesMeeting = ([x0, y0, x1, y1]) =>
+  areas
+    .filter(([a, b, c, d]) => x0 < c && x1 > a && y0 < d && y1 > b)
+    .map(([a, b, c, d]) => ({ type: 'Polygon', coordinates: [[[a, b], [c, b], [c, d], [a, d], [a, b]]] }));
+const ringsBbox = (g) => bboxOf(polysOf(g).flatMap((p) => p[0]));
+const touched = new Set(osmAny.keys());
+for (const f of features) if (boxesMeeting(ringsBbox(f.geometry)).length) touched.add(f.shape);
 
 const ops = await geometryOps();
-const replaced = new Map(); // shape -> geometry for the 1:10m levels
-for (const [i, g] of osmShape) replaced.set(i, g);
-// Neighbours of places being replaced (that aren't replaced themselves):
-// minus every such place, plus the leftovers of the ones they're the
-// largest neighbour of.
-const cutFrom = new Map();
-const leftoverTo = new Map();
-for (const i of osmShape.keys()) {
-  const ns = [...(adjacent.get(i) ?? [])].filter((n) => n >= 0 && !osmShape.has(n));
-  if (!ns.length) continue;
-  for (const n of ns) cutFrom.set(n, [...(cutFrom.get(n) ?? []), osmShape.get(i)]);
-  const largest = ns.sort((a, b) => coarse[b].properties.size - coarse[a].properties.size)[0];
-  const rest = await ops.difference(neGeometry(i), osmShape.get(i));
-  if (rest) leftoverTo.set(largest, [...(leftoverTo.get(largest) ?? []), rest]);
-}
-for (const [n, cuts] of cutFrom) {
-  const base = leftoverTo.has(n) ? await ops.union(neGeometry(n), ...leftoverTo.get(n)) : neGeometry(n);
-  replaced.set(n, await ops.difference(base, ...cuts));
+const neFeatures = features.filter((f) => !touched.has(f.shape)).map(asFeature);
+for (const i of touched) {
+  // Land-only pieces (-1) one by one: there's no place to join them into.
+  const own = features.filter((f) => f.shape === i).map((f) => f.geometry);
+  const parts = [];
+  for (const g of i < 0 ? own : [multi(own)]) {
+    const outside = await ops.difference(g, ...boxesMeeting(ringsBbox(g)));
+    if (outside) parts.push(outside);
+  }
+  const osm = osmAny.get(i) ?? [];
+  // Joined, so a place doesn't get a seam along the areas' edges.
+  const geometry = i < 0 ? multi([...parts, ...osm]) : osm.length ? await ops.union(...parts, ...osm) : parts[0];
+  if (geometry) neFeatures.push(asFeature({ shape: i, geometry: structuredClone(geometry) }));
 }
 ops.close();
 console.log(
-  `drawn from OpenStreetMap at every level: ${osmShape.size} small places; cut to fit: ` +
-    [...cutFrom.keys()].map((n) => coarse[n].properties.name).join(', '),
+  `drawn from OpenStreetMap in the street-level areas at every level: ${osmShape.size} small places, and ` +
+    [...touched].filter((i) => i >= 0 && !osmShape.has(i)).map((i) => coarse[i].properties.name).join(', '),
 );
-const neFeatures = [
-  ...features.filter((f) => !replaced.has(f.shape)).map(asFeature),
-  ...[...replaced].filter(([, g]) => g).map(([shape, geometry]) => asFeature({ shape, geometry: structuredClone(geometry) })),
-];
 
 // Where small places' dots go (and the map centers when one is picked): the
 // middle of their real shape, not of Natural Earth's (build-data's `focus`).
