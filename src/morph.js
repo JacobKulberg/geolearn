@@ -99,6 +99,8 @@ export function createMorphRenderer(topo) {
   const MY = new Float64Array(n);
   const start = new Int32Array(seqs.length);
   const mid = new Float64Array(seqs.length);
+  const LO = new Float64Array(seqs.length);
+  const HI = new Float64Array(seqs.length);
   const idx = [];
   let o = 0;
   seqs.forEach((pts, s) => {
@@ -114,6 +116,8 @@ export function createMorphRenderer(topo) {
       o++;
     }
     mid[s] = ((lo + hi) / 2) * RAD;
+    LO[s] = lo * RAD;
+    HI[s] = hi * RAD;
     idx.push(Int32Array.from({ length: pts.length }, (_, m) => start[s] + m));
   });
 
@@ -121,6 +125,7 @@ export function createMorphRenderer(topo) {
   const N = new Float64Array(n);
   const D = new Float64Array(n);
   const A = new Float64Array(n);
+  const OUT = new Uint8Array(n);
   const draw = makeDrawer(E, N, D, A);
 
   // The view: center [lon, lat] (degrees) pinned at screen point (x, y),
@@ -135,6 +140,15 @@ export function createMorphRenderer(topo) {
   let vc = 0;
   let px = 0;
   let py = 0;
+  // The part of the sheet that's drawn: |u| <= uMax, |c·v| <= π/2 (past
+  // that it would lap over a pole). While the globe is round, uMax is one
+  // world (|u| <= π), so every place shows once and the far side opens as a
+  // gap; other copies would run round the back and meet the far edge out of
+  // step. Once the sheet is flat enough that a copy fits on the front
+  // (c < 1/2), they come in as far as the rim (|c·u| <= π/2), side by side
+  // as on the flat map, never lapping round the back.
+  let uMax = Infinity;
+  let vMax = Infinity;
 
   function view(v) {
     lon0 = v.lon * RAD;
@@ -147,21 +161,38 @@ export function createMorphRenderer(topo) {
     ct = Math.cos(c * vc);
     st = Math.sin(c * vc);
     R = c > FLAT_C ? L / c : L;
+    uMax = c > FLAT_C ? Math.max(Math.PI, Math.PI / 2 / c) : Infinity;
+    vMax = c > FLAT_C ? Math.PI / 2 / c : Infinity;
     px = v.x;
     py = v.y;
     draw.view(px, py, R);
   }
 
-  // Fills the buffers for one sequence, shifted by `copy` worlds.
-  function project(s, copy) {
+  // Fills the buffers for one sequence, shifted by `copy` worlds. Returns -1
+  // if it lies wholly off the drawn part of the sheet. Otherwise,
+  // for a fill, points past its edge are clamped onto it (the overlap folds
+  // away to nothing) and it returns 0; for a line they're flagged in OUT and
+  // it returns how many there were.
+  function project(s, copy, isLine = false) {
     // Parallels already span the sheet; everything else goes to the copy of
     // the world nearest the center, plus `copy`.
     const off = isParallel[s] ? 0 : (Math.round((lon0 - mid[s]) / TAU) + copy) * TAU - lon0;
+    if (LO[s] + off > uMax || HI[s] + off < -uMax) return -1;
     const end = start[s] + seqs[s].length;
     const flat = c <= FLAT_C;
+    let out = 0;
     for (let i = start[s]; i < end; i++) {
-      const u = LON[i] + off;
-      const v = (1 - e) * LAT[i] + e * MY[i];
+      let u = LON[i] + off;
+      let v = (1 - e) * LAT[i] + e * MY[i];
+      if (u > uMax || u < -uMax || v > vMax || v < -vMax) {
+        if (isLine) {
+          OUT[i] = 1;
+          out++;
+          continue;
+        }
+        u = Math.max(-uMax, Math.min(uMax, u));
+        v = Math.max(-vMax, Math.min(vMax, v));
+      } else if (isLine) OUT[i] = 0;
       if (flat) {
         E[i] = u;
         N[i] = v - vc;
@@ -181,11 +212,33 @@ export function createMorphRenderer(topo) {
       D[i] = Y * st + Z * ct;
       A[i] = Math.atan2(-n2, X);
     }
+    return out;
+  }
+
+  // Strokes one sequence, leaving out what's past the drawn part of the sheet.
+  function strokeSeq(ctx, s, copy) {
+    const out = project(s, copy, true);
+    if (out < 0) return;
+    if (out === 0) {
+      draw.line(ctx, idx[s]);
+      return;
+    }
+    let run = [];
+    for (const i of idx[s]) {
+      if (!OUT[i]) run.push(i);
+      else {
+        if (run.length > 1) draw.line(ctx, run);
+        run = [];
+      }
+    }
+    if (run.length > 1) draw.line(ctx, run);
   }
 
   function fillPolys(ctx, list, copy) {
     for (const poly of list) {
-      for (const s of poly) project(s, copy);
+      // Holes lie inside the outer ring, so they're off the sheet with it.
+      if (project(poly[0], copy) < 0) continue;
+      for (let j = 1; j < poly.length; j++) project(poly[j], copy);
       draw.polygon(
         ctx,
         poly.map((s) => idx[s]),
@@ -196,10 +249,11 @@ export function createMorphRenderer(topo) {
   return {
     view,
     // How many world copies either side are needed to cover `width` px.
-    // Copy k spans sheet angles up to (2k + 1)·π·c; past 3π/2 it would come
-    // round to the front again, so it waits until the sheet is flat enough.
+    // The drawn sheet reaches u = ±uMax, and shapes in copy k + 1 reach back
+    // as far as u = 2kπ (Antarctica, which spans the whole world), so copies
+    // up to k >= uMax / 2π can show; anything past the edge is clipped.
     copies(width) {
-      const fit = c > FLAT_C ? Math.floor((1.5 / c - 1) / 2) : Infinity;
+      const fit = c > FLAT_C ? Math.ceil(uMax / TAU) : Infinity;
       return Math.max(0, Math.min(3, fit, Math.ceil(width / (TAU * L))));
     },
     fillLand(ctx, copy = 0) {
@@ -219,25 +273,16 @@ export function createMorphRenderer(topo) {
       for (const area of hatch) {
         ctx.beginPath();
         for (let k = -copies; k <= copies; k++) {
-          for (const s of area.lines) {
-            project(s, k);
-            draw.line(ctx, idx[s]);
-          }
+          for (const s of area.lines) strokeSeq(ctx, s, k);
         }
         stroke(area.width);
       }
     },
     strokeBorders(ctx, copy = 0) {
-      for (const s of borders) {
-        project(s, copy);
-        draw.line(ctx, idx[s]);
-      }
+      for (const s of borders) strokeSeq(ctx, s, copy);
     },
     strokeGraticule(ctx) {
-      for (const s of parallels.concat(meridians)) {
-        project(s, 0);
-        draw.line(ctx, idx[s]);
-      }
+      for (const s of parallels.concat(meridians)) strokeSeq(ctx, s, 0);
     },
     // The sphere's radius on screen.
     radius: () => R,
@@ -249,6 +294,8 @@ export function createMorphRenderer(topo) {
       u += copy * TAU;
       const p = lat * RAD;
       const v = (1 - e) * p + e * mercY(p);
+      // A copy of the point off the drawn part of the sheet.
+      if (u > uMax || u < -uMax || v > vMax || v < -vMax) return null;
       let x;
       let y;
       if (c <= FLAT_C) {
