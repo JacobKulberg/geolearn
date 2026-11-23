@@ -7,17 +7,23 @@ import { createLearn } from './learn.js';
 // cached across app releases; the build preloads it from index.html.
 import dataUrl from './data/world.json?url';
 import INFO from './data/info.json';
-// Every flag in one file, preloaded at low priority from index.html, so a flag
-// shows the moment a place is picked.
+// Every flag in one file, so a flag shows the moment a place is picked.
 import flagsUrl from './data/flags.json?url';
-// State/province lines and capitals, drawn when a place is selected; also
-// preloaded at low priority.
+// State/province lines and capitals, drawn when a place is selected.
 import adminUrl from './data/admin.json?url';
 
-const topoReady = fetch(dataUrl).then((r) => {
-  if (!r.ok) throw new Error(`map data: HTTP ${r.status}`);
-  return r.json();
-});
+// The loading screen in index.html streams the data files (to show their
+// progress, and to save them for offline use) before this module has even
+// downloaded. In dev it doesn't, or if it failed: then fetch them here.
+const loader = window.geolearnLoader;
+const fetchJson = (url, what) =>
+  fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`${what}: HTTP ${r.status}`);
+    return r.json();
+  });
+const loaded = (name, url) => (loader?.[name] ?? Promise.reject()).catch(() => fetchJson(url, name));
+const topoReady = loaded('world', dataUrl);
+topoReady.catch(() => loader?.fail());
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -63,11 +69,7 @@ const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRE
 
 // Flags as object URLs, made the first time each is needed.
 let flagSvgs = null;
-const flagsReady = (async () => {
-  const r = await fetch(flagsUrl);
-  if (!r.ok) throw new Error(`flags: HTTP ${r.status}`);
-  flagSvgs = await r.json();
-})();
+const flagsReady = loaded('flags', flagsUrl).then((data) => void (flagSvgs = data));
 flagsReady.catch(() => {}); // places still show, just without flags
 const flagUrls = new Map();
 function flagUrl(code) {
@@ -113,13 +115,15 @@ const map = createMap(canvas, {
 });
 
 // Without it, selections just skip the provinces and capital.
-fetch(adminUrl)
-  .then((r) => {
-    if (!r.ok) throw new Error(`admin data: HTTP ${r.status}`);
-    return r.json();
-  })
+const adminReady = loaded('admin', adminUrl)
   .then((data) => map.setAdmin(data))
   .catch(() => {});
+
+// The loading screen stays up until the map's first frame is drawn and every
+// data file is in (and saved for offline use), so the app is complete when it
+// shows.
+const afterFirstFrame = new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+const allLoaded = Promise.allSettled([afterFirstFrame, adminReady, flagsReady]).then(() => loader?.done());
 
 // ---------- accent ----------
 
@@ -477,8 +481,9 @@ $('#info-close').addEventListener('click', () => map.clearSelection());
 // ---------- offline cache ----------
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  // Registered after the map is up, so it never competes with first paint.
-  navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
+  // Registered once everything is in, so its install never competes with the
+  // downloads; by then the data files are in its cache already.
+  allLoaded.then(() => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`)).catch(() => {});
 }
 
 // ---------- home page ----------

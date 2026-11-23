@@ -26,6 +26,15 @@ function pageFor(href) {
 const assetUrls = (html) =>
   [...html.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)].map((m) => new URL(m[1], scope).href);
 
+// Caches the assets not cached yet. On a first visit the loading screen has
+// already put the data files (most of the bytes) here as it downloaded them,
+// so they aren't downloaded a second time.
+async function addMissing(cache, urls) {
+  const missing = [];
+  for (const url of urls) if (!(await cache.match(url, { ignoreVary: true }))) missing.push(url);
+  await cache.addAll(missing);
+}
+
 async function storePage(cache, page, res) {
   const html = await res.clone().text();
   await cache.put(page, res);
@@ -48,7 +57,7 @@ self.addEventListener('install', (e) => {
         const res = await fetch(page, { cache: 'no-cache' });
         if (!res.ok) continue;
         const html = await storePage(cache, page, res);
-        await cache.addAll(assetUrls(html));
+        await addMissing(cache, assetUrls(html));
       }
       await prune(cache);
       await self.skipWaiting();
@@ -76,7 +85,7 @@ self.addEventListener('fetch', (e) => {
           if (res.ok && res.type === 'basic' && !res.redirected) {
             const html = await storePage(cache, page, res.clone());
             // Fetch any new assets now so the next visit is instant too.
-            await cache.addAll(assetUrls(html));
+            await addMissing(cache, assetUrls(html));
             await prune(cache, servedHtml);
           }
           return res;

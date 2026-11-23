@@ -2,15 +2,16 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineConfig } from 'vite';
 
-// The map data, flags and province lines are fetched by main.js rather than
-// bundled. Preload them from the HTML so their downloads start alongside the
-// JS instead of after it (and so the service worker sees them as the page's
-// assets). Flags and provinces come at low priority, behind everything the
-// first paint needs.
-const PRELOADS = [
+// The map data, flags and province lines are fetched rather than bundled, and
+// preloaded from the HTML so their downloads start alongside the JS (and so the
+// service worker sees them as the page's assets). The loading screen in
+// index.html streams each one from its link (id="<name>-data", with the
+// uncompressed size in data-bytes) to show the download's progress. The map
+// comes first; flags, the biggest by far, last.
+const DATA = [
   { name: 'world', priority: 'high' },
+  { name: 'admin', priority: 'auto' },
   { name: 'flags', priority: 'low' },
-  { name: 'admin', priority: 'low' },
 ];
 
 function preloadData() {
@@ -24,14 +25,23 @@ function preloadData() {
     transformIndexHtml: {
       order: 'post',
       handler(html, { bundle }) {
-        return PRELOADS.map(({ name, priority }) => {
+        return DATA.map(({ name, priority }) => {
           const file = Object.values(bundle ?? {}).find(
             (f) => f.type === 'asset' && f.fileName.startsWith(`assets/${name}-`) && f.fileName.endsWith('.json'),
           );
           if (!file) throw new Error(`preload-data: ${name}.json asset not found in bundle`);
           return {
             tag: 'link',
-            attrs: { rel: 'preload', as: 'fetch', href: base + file.fileName, crossorigin: '', fetchpriority: priority },
+            attrs: {
+              rel: 'preload',
+              as: 'fetch',
+              href: base + file.fileName,
+              crossorigin: '',
+              fetchpriority: priority,
+              id: `${name}-data`,
+              // Uncompressed size: what a streamed read of the body counts up to.
+              'data-bytes': String(Buffer.byteLength(file.source)),
+            },
             injectTo: 'head',
           };
         });
@@ -66,4 +76,13 @@ function globeRoute() {
 
 export default defineConfig({
   plugins: [preloadData(), globeRoute()],
+  server: {
+    watch: {
+      // The detail and province tiles (~23,000 files in public/, ~5,500 more
+      // copied into dist/) only change when `npm run data` regenerates them.
+      // Watching them made the dev server take 40+ seconds on Windows to
+      // answer its first request; restart it after regenerating instead.
+      ignored: ['**/public/detail/**', '**/public/admin/**', '**/dist/**', '**/.cache/**'],
+    },
+  },
 });

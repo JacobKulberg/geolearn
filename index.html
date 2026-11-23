@@ -7,10 +7,231 @@
     <meta name="color-scheme" content="dark" />
     <title>geolearn</title>
     <link rel="stylesheet" href="/src/style.css" />
+    <!-- The loading screen's styles, inline so it paints before anything else
+         has downloaded. -->
+    <style>
+      #loader {
+        --ld-accent: var(--accent, #b5d6a7);
+        --ld-line: #2c312d;
+        --ld-muted: #7d837e;
+        --p: 0;
+        position: fixed;
+        inset: 0;
+        z-index: 100;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 18px;
+        background: #101211;
+        color: var(--ld-muted);
+        font: 12px/1.4 ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+        letter-spacing: 0.04em;
+        /* Opaque from the first paint, so none of the page shows before it. */
+        transition: opacity 450ms cubic-bezier(0.65, 0, 0.35, 1);
+      }
+      #loader.out { opacity: 0; pointer-events: none; }
+      #loader svg { width: 168px; height: 168px; overflow: visible; }
+      #loader .lines { fill: none; stroke: var(--ld-accent); stroke-width: 1; opacity: 0.55; }
+      #loader .rim { fill: color-mix(in srgb, var(--ld-accent) 7%, transparent); stroke: var(--ld-accent); stroke-width: 1.25; }
+      /* Meridians: ellipses squashed through to their mirror image and back,
+         eased like a cosine, a quarter turn apart, read as a spinning globe. */
+      #loader .mer {
+        transform-box: fill-box;
+        transform-origin: center;
+        /* Edge-on, a meridian is still a line, not a sliver. */
+        vector-effect: non-scaling-stroke;
+        animation: ld-spin 4.8s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+      }
+      #loader .mer:nth-child(2) { animation-delay: -1.2s; }
+      #loader .mer:nth-child(3) { animation-delay: -2.4s; }
+      #loader .mer:nth-child(4) { animation-delay: -3.6s; }
+      @keyframes ld-spin { from { transform: scaleX(1); } to { transform: scaleX(-1); } }
+      /* The progress bar is an orbit: a track, the filled arc, and a satellite
+         riding its leading edge. */
+      #loader .track { fill: none; stroke: var(--ld-line); stroke-width: 2; stroke-dasharray: 1 4; stroke-linecap: round; }
+      #loader .arc {
+        fill: none;
+        stroke: var(--ld-accent);
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-dasharray: 100 100;
+        stroke-dashoffset: calc(100 - var(--p));
+      }
+      #loader .sat { transform: rotate(calc(var(--p) * 3.6deg)); }
+      #loader .sat circle { fill: var(--ld-accent); }
+      #loader .sat .glow { opacity: 0.25; animation: ld-pulse 1.6s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+      @keyframes ld-pulse { 50% { transform: scale(1.8); opacity: 0; } }
+      #loader p { margin: 0; display: flex; gap: 10px; }
+      #loader b { color: var(--ld-accent); font-weight: 500; min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+      #loader.failed .arc, #loader.failed .sat { display: none; }
+      @media (prefers-reduced-motion: reduce) {
+        #loader .mer, #loader .sat .glow { animation: none; }
+      }
+    </style>
   </head>
   <body>
     <!-- Before anything paints: / is the home page (the intro), /globe/ the globe. -->
     <script>document.body.classList.toggle('intro', !location.pathname.endsWith('/globe/'))</script>
+
+    <div id="loader" role="progressbar" aria-label="Loading the map" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <svg viewBox="-80 -80 160 160" aria-hidden="true">
+        <circle class="track" r="70" />
+        <circle class="arc" r="70" pathLength="100" transform="rotate(-90)" />
+        <circle class="rim" r="46" />
+        <g class="lines">
+          <ellipse class="mer" rx="46" ry="46" />
+          <ellipse class="mer" rx="46" ry="46" />
+          <ellipse class="mer" rx="46" ry="46" />
+          <ellipse class="mer" rx="46" ry="46" />
+        </g>
+        <g class="lines">
+          <path d="M-46 0H46M-39.8 -23H39.8M-39.8 23H39.8" />
+        </g>
+        <g class="sat">
+          <circle class="glow" cy="-70" r="5" />
+          <circle cy="-70" r="3.5" />
+        </g>
+      </svg>
+      <p><span id="loader-text">Loading the world</span><b id="loader-pct">0%</b></p>
+    </div>
+    <script>
+      // The loading screen. It downloads the data files itself (the map,
+      // provinces and flags: nearly all of a first visit's bytes), so its
+      // progress is the real download, and hands each one, parsed, to main.js
+      // as geolearnLoader.world / .admin / .flags. As each arrives it is saved
+      // to the offline cache, where the service worker finds it rather than
+      // downloading it again. Downloading counts for 90%, saving and the app
+      // starting up creep through the rest, then main.js calls done(). The
+      // bar eases toward the real value each frame (CSS transitions restarted
+      // on every update would leave it trailing behind).
+      (() => {
+        const el = document.getElementById('loader');
+        const pct = document.getElementById('loader-pct');
+        const text = document.getElementById('loader-text');
+        // Once the service worker serves the page, everything comes from its
+        // cache and the app is up in a moment: no loading screen at all (it is
+        // gone before the first paint, so it never flashes). Otherwise it shows
+        // from the first paint until everything is in.
+        const cached = !!navigator.serviceWorker?.controller;
+        if (cached) el.remove();
+        try {
+          const accent = JSON.parse(localStorage.getItem('geolearn:settings'))?.accent;
+          if (/^#[0-9a-f]{6}$/i.test(accent)) document.documentElement.style.setProperty('--accent', accent);
+        } catch {}
+
+        let p = 0; // progress made
+        let shown = 0; // what the bar shows: chases p every frame
+        let cap = 85; // where the creep stops until the next stage
+        let stopped = false;
+        let onFull = null; // after done(), runs once the bar reaches 100
+        const show = (v) => (p = Math.max(p, Math.min(100, v)));
+        let last = performance.now();
+        const frame = (now) => {
+          if (stopped) return;
+          const dt = Math.min(100, now - last);
+          last = now;
+          // Creep toward the cap so the bar never sits still (dev mode has no
+          // streamed data, and starting up the code isn't measurable).
+          show(p + (cap - p) * (1 - 0.96 ** (dt / 120)));
+          shown += (p - shown) * (1 - 0.001 ** (dt / 1000));
+          if (p - shown < 0.1) shown = p;
+          el.style.setProperty('--p', shown.toFixed(2));
+          const whole = String(Math.floor(shown));
+          if (el.getAttribute('aria-valuenow') !== whole) {
+            el.setAttribute('aria-valuenow', whole);
+            pct.textContent = `${whole}%`;
+          }
+          if (onFull && shown >= 100) return onFull();
+          requestAnimationFrame(frame);
+        };
+        if (cached) stopped = true;
+        else requestAnimationFrame(frame);
+
+        let allSaved = Promise.resolve();
+        const api = (window.geolearnLoader = {
+          done() {
+            allSaved.then(() => {
+              if (cached) return;
+              show(100);
+              onFull = () =>
+                setTimeout(() => {
+                  el.classList.add('out');
+                  setTimeout(() => el.remove(), 500);
+                }, 200);
+            });
+          },
+          fail() {
+            stopped = true;
+            el.classList.add('failed');
+            text.textContent = "Couldn't load the map. Reload to try again.";
+            pct.textContent = '';
+          },
+        });
+
+        const links = [...document.querySelectorAll('link[rel="preload"][data-bytes]')];
+        if (!links.length || !window.ReadableStream) return;
+        // Streaming: the creep only ever runs a little ahead of the real bytes.
+        cap = 4;
+        const total = links.reduce((n, l) => n + +l.dataset.bytes, 0);
+        const got = new Map();
+        const pending = new Set(links.map((l) => l.id));
+        // Once the service worker is serving the page, the files come from its
+        // cache: nothing to save.
+        const save = 'caches' in window && !cached;
+        const saves = [];
+        const label = () => {
+          text.textContent = pending.has('world-data')
+            ? 'Downloading the map'
+            : pending.size
+              ? 'Downloading flags & provinces'
+              : save
+                ? 'Saving for offline use'
+                : 'Starting up';
+        };
+        label();
+
+        const stream = (link) =>
+          fetch(link.href).then(async (r) => {
+            if (!r.ok) throw new Error(`${link.id}: HTTP ${r.status}`);
+            const bytes = +link.dataset.bytes;
+            const reader = r.body.getReader();
+            const chunks = [];
+            let n = 0;
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value);
+              n += value.length;
+              got.set(link.id, Math.min(n, bytes));
+              let sum = 0;
+              for (const v of got.values()) sum += v;
+              show((90 * sum) / total);
+              cap = Math.min(90, p + 3);
+            }
+            const blob = new Blob(chunks, { type: 'application/json' });
+            if (save) {
+              const res = new Response(blob, { headers: { 'Content-Type': 'application/json' } });
+              saves.push(caches.open('geolearn').then((c) => c.put(link.href, res)).catch(() => {}));
+            }
+            return JSON.parse(await blob.text());
+          });
+
+        const streams = links.map((link) => {
+          const data = stream(link).finally(() => {
+            pending.delete(link.id);
+            if (!pending.size) cap = 97;
+            label();
+          });
+          // Rejections are handled by main.js, which falls back to a plain fetch.
+          data.catch(() => {});
+          api[link.id.replace(/-data$/, '')] = data;
+          return data;
+        });
+        // Each file's save is queued before its stream resolves.
+        allSaved = Promise.allSettled(streams).then(() => Promise.allSettled(saves));
+      })();
+    </script>
+
     <canvas id="map" aria-label="World map"></canvas>
 
     <header class="bar top">
