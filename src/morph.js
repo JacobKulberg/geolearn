@@ -61,7 +61,27 @@ export function createMorphRenderer(topo) {
     return seqs.length - 1;
   }
   const polys = (geom) => (geom.type === 'Polygon' ? [geom.arcs] : geom.type === 'MultiPolygon' ? geom.arcs : []);
-  const shapeOf = (geom) => polys(geom).map((p) => p.map(addSeq));
+  // Holes are unwrapped next to their outer ring, which they share a world
+  // copy with when drawn (see project()).
+  const midLon = (pts) => {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const [lon] of pts) {
+      lo = Math.min(lo, lon);
+      hi = Math.max(hi, lon);
+    }
+    return (lo + hi) / 2;
+  };
+  const shapeOf = (geom) =>
+    polys(geom).map((p) => {
+      const rings = p.map(addSeq);
+      const at = midLon(seqs[rings[0]]);
+      for (const s of rings.slice(1)) {
+        const shift = Math.round((at - midLon(seqs[s])) / 360) * 360;
+        if (shift) seqs[s] = seqs[s].map(([lon, lat]) => [lon + shift, lat]);
+      }
+      return rings;
+    });
   const land = shapeOf(topo.objects.landFlat);
   const borders = topo.objects.borders.arcs.map(addSeq);
   // Every hoverable shape, in the order map.js and globe.js index them.
@@ -190,18 +210,27 @@ export function createMorphRenderer(topo) {
   // for a fill, points past its edge are clamped onto it (the overlap folds
   // away to nothing) and it returns 0; for a line they're flagged in OUT and
   // it returns how many there were.
-  function project(s, copy, isLine = false) {
+  // A hole passes its polygon's outer ring as `outer`: it's placed in the
+  // same world copy as that ring and is never culled on its own. Placed by
+  // its own middle, a hole whose middle is far from its ring's (the Caspian
+  // in Eurasia) lands a world away for some centers, and a culled hole would
+  // be drawn from whatever an earlier frame left in the buffers; either way
+  // the land fill would cover it.
+  function project(s, copy, isLine = false, outer = -1) {
     const key = frameNo * 64 + (copy + 8) * 2 + (isLine ? 1 : 0);
     if (seen[s] === key) return seenOut[s];
     seen[s] = key;
-    return (seenOut[s] = projectNow(s, copy, isLine));
+    return (seenOut[s] = projectNow(s, copy, isLine, outer));
   }
-  function projectNow(s, copy, isLine) {
+  function projectNow(s, copy, isLine, outer) {
     // Parallels already span the sheet; everything else goes to the copy of
     // the world nearest the center, plus `copy`.
-    const off = isParallel[s] ? 0 : (Math.round((lon0 - mid[s]) / TAU) + copy) * TAU - lon0;
-    if (LO[s] + off > uMax || HI[s] + off < -uMax) return -1;
-    if (c < 0.5 && offScreen(LO[s] + off, HI[s] + off, (1 - e) * VLAT[s] + e * VMY[s])) return -1;
+    const at = outer < 0 ? s : outer;
+    const off = isParallel[s] ? 0 : (Math.round((lon0 - mid[at]) / TAU) + copy) * TAU - lon0;
+    if (outer < 0) {
+      if (LO[s] + off > uMax || HI[s] + off < -uMax) return -1;
+      if (c < 0.5 && offScreen(LO[s] + off, HI[s] + off, (1 - e) * VLAT[s] + e * VMY[s])) return -1;
+    }
     const end = start[s] + seqs[s].length;
     const flat = c <= FLAT_C;
     let out = 0;
@@ -282,7 +311,7 @@ export function createMorphRenderer(topo) {
     for (const poly of list) {
       // Holes lie inside the outer ring, so they're off the sheet with it.
       if (project(poly[0], copy) < 0) continue;
-      for (let j = 1; j < poly.length; j++) project(poly[j], copy);
+      for (let j = 1; j < poly.length; j++) project(poly[j], copy, false, poly[0]);
       draw.polygon(
         ctx,
         poly.map((s) => idx[s]),
