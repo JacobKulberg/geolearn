@@ -9,7 +9,7 @@
 // Shapes crossing the antimeridian (Russia, Fiji) are not cut: longitudes are
 // unwrapped so each ring stays continuous and may extend a little past ±180°.
 // The flat map repeats horizontally, so the overflow lands exactly where the
-// neighbouring copy of the world would draw it.
+// neighboring copy of the world would draw it.
 
 const RAD = Math.PI / 180;
 const MAX_LAT = 89;

@@ -55,6 +55,8 @@ const mercY = (lat) => Math.log(Math.tan(Math.PI / 4 + (lat * RAD) / 2));
 const INSET_MS = 340;
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+// Gentler at the middle than easeInOut: for moves that shouldn't grab the eye.
+const easeSoft = (t) => (1 - Math.cos(Math.PI * t)) / 2;
 // Overshoots a little, then settles: the capital's star pops in.
 const easeOutBack = (t) => 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
 
@@ -203,21 +205,21 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   let selected = null;
   // Learn mode: only the deck's countries (quiz.only) can be hovered or
   // picked, and a tap is an answer, handed to quiz.onPick instead of
-  // selecting. The deck is grey until each country is answered right
-  // (quiz.known), then the accent colour; the rest of the world is dimmed.
+  // selecting. The deck is tinted by how well each place is known
+  // (quiz.tint), gray up to the accent color; the rest of the world is dimmed.
   // The answer shows as the selection (no province lines or capital, and its
-  // dot ringed so it can be found) and a wrong pick in its own colour
+  // dot ringed so it can be found) and a wrong pick in its own color
   // (quiz.wrong).
   let quiz = null;
   let wrong = null;
-  // quiz's countries split by colour, [[countries, colour key]], and the same
+  // quiz's countries split by color, [[countries, color key]], and the same
   // as one Path2D each for the flat map (built when first needed).
   let quizGroups = [];
   let quizPaths = null;
-  const pickable = (c) => !quiz || quiz.only.has(c.name);
+  const pickable = (c) => !quiz || (quiz.onPick !== undefined && quiz.only.has(c.name));
   const landColor = () => (quiz ? colors.out : colors.accent);
-  const dotColor = (c) =>
-    !quiz ? colors.accent : quiz.known.has(c.name) ? colors.accent : quiz.only.has(c.name) ? colors.gray : colors.out;
+  const tintKey = (c) => `tint${Math.round(5 * clamp(quiz.tint?.get(c.name) ?? 0, 0, 1))}`;
+  const dotColor = (c) => (!quiz ? colors.accent : quiz.only.has(c.name) ? colors[tintKey(c)] : colors.out);
 
   // Province lines and capitals per place (admin.json), once loaded.
   let admin = null;
@@ -993,44 +995,59 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // The zoom at which c fits comfortably in the view the map is settling
   // into. Never below the default zoom, which already shows a whole hemisphere
   // or the whole map.
-  function fitK(c) {
+  // `share` is how much of the view it should fill.
+  function fitK(c, share = 0.8) {
     const vw = w - insetTarget;
     const { ang, dx, dy } = extentOf(c);
     if (mode === 'globe') {
-      const room = (Math.min(vw, h) / 2) * 0.8;
-      return Math.max(1, room / (radiusFor(vw) * Math.sin(Math.min(ang, Math.PI / 2))));
+      const room = (Math.min(vw, h) / 2) * share;
+      return Math.max(1, room / (radiusFor(vw) * Math.sin(Math.max(1e-6, Math.min(ang, Math.PI / 2)))));
     }
     const base = flatBase();
-    return Math.max(flatMinK(), Math.min((vw * 0.8) / (2 * base * dx), (h * 0.8) / (2 * base * dy)));
+    return Math.max(
+      flatMinK(),
+      Math.min((vw * share) / (2 * base * Math.max(1e-6, dx)), (h * share) / (2 * base * Math.max(1e-6, dy))),
+    );
   }
+
+  // A close-up: c fills about a fifth of the view, so a small place reads
+  // clearly with its neighbors still round it. Tiny ones stop at CLOSE_MAX
+  // times the default zoom, near enough for their marker to stand out.
+  const CLOSE_SHARE = 0.18;
+  const CLOSE_MAX = 12;
+  const closeK = (c) => Math.min(fitK(c, CLOSE_SHARE), (mode === 'globe' ? 1 : flatMinK()) * CLOSE_MAX);
 
   // Centers on c and, if it is zoomed in too far to show the whole country,
   // zooms out until it fits. It never zooms in: small countries stay small.
   const flyTo = (c) => flyToPoint(c.focus, fitK(c));
 
-  // Centers on [lon, lat], zooming out to kFit if zoomed in further.
-  function flyToPoint([lon, lat], kFit) {
+  // Centers on [lon, lat], zooming out to kFit if zoomed in further. `soft`
+  // takes a little longer over it and eases more gently.
+  // `exact` goes to kFit whichever way that is, zooming in too.
+  function flyToPoint([lon, lat], kFit, { soft = false, exact = false } = {}) {
+    const ease = soft ? easeSoft : easeInOut;
+    const slow = (d) => (soft ? Math.min(1700, Math.max(900, d * 1.25)) : d);
     // Picked mid-fold: finish it, so the flight runs in the view it ends in.
     if (morph) endMorph();
     const k0 = currentK();
     // Picked while the globe is still growing from the home page: aim for the
     // size it was growing to, not the size it has reached so far.
-    const k1 = Math.min(mode === 'globe' ? (introTarget ?? k0) : k0, kFit);
+    const k1 = exact ? kFit : Math.min(mode === 'globe' ? (introTarget ?? k0) : k0, kFit);
     introTarget = null;
     // Zoom on a log scale, so every halving takes the same time.
     const zoomAt = (e) => k0 * Math.pow(k1 / k0, e);
-    const zoomDur = 500 + 260 * Math.log(k0 / k1);
+    const zoomDur = 500 + 260 * Math.abs(Math.log(k0 / k1));
     let t0 = 0;
     flight = 0;
     if (mode === 'globe') {
       const from = [-globe.rot[0], -globe.rot[1]];
       const to = [lon, lat];
       const interp = geoInterpolate(from, to);
-      const dur = reducedMotion ? 1 : Math.min(1400, Math.max(450 + geoDistance(from, to) * 320, zoomDur));
+      const dur = reducedMotion ? 1 : slow(Math.min(1400, Math.max(450 + geoDistance(from, to) * 320, zoomDur)));
       anim = (now) => {
         t0 ||= now;
         const t = Math.min(1, (now - t0) / dur);
-        const e = easeInOut(t);
+        const e = ease(t);
         const [l, p] = interp(e);
         globe.rot = [-l, clamp(-p, -89, 89)];
         globe.k = zoomAt(e);
@@ -1043,11 +1060,11 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       const [sl, sp] = screenCenter() ?? [lon, lat];
       // The short way round, i.e. to whichever copy of the target is closest.
       const dl = ((((lon - sl + 180) % 360) + 360) % 360) - 180;
-      const dur = reducedMotion ? 1 : Math.min(1400, Math.max(550, zoomDur));
+      const dur = reducedMotion ? 1 : slow(Math.min(1400, Math.max(550, zoomDur)));
       anim = (now) => {
         t0 ||= now;
         const t = Math.min(1, (now - t0) / dur);
-        const e = easeInOut(t);
+        const e = ease(t);
         flat.k = zoomAt(e);
         centerFlatOn([sl + dl * e, sp + (lat - sp) * e]);
         flight = t;
@@ -1542,6 +1559,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       province: mix(selectedFill, BG, 0.42),
       wrong: '#e8817a',
       gray: '#6f7570',
+      // How well a place is known, from the gray of the unseen to the accent.
+      ...Object.fromEntries([0, 1, 2, 3, 4, 5].map((i) => [`tint${i}`, mix('#5d635e', hex, i === 0 ? 0 : 0.2 + 0.16 * i)])),
       out: '#2a2e2b',
       star: '#facc15',
       starEdge: BG,
@@ -1579,18 +1598,25 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     setInset,
     setIntro,
     clearSelection: () => select(null),
-    // null turns learn mode off; otherwise { only, known, onPick, wrong },
-    // `only` and `known` being Sets of names.
+    // null turns learn mode off; otherwise { only, tint, onPick, wrong }.
+    // `only` is a Set of the names in play: the rest of the world is dimmed.
+    // `tint` maps a name to how well it's known, 0 to 1, shown as gray up to
+    // the accent color. With `onPick` a tap on one of `only` is an answer
+    // (null still lets them be hovered, for a pick that's ignored); without
+    // the key at all the map can't be picked from, only looked at.
     setQuiz(q) {
       quiz = q;
       wrong = (q?.wrong && countries.find((x) => x.name === q.wrong)) || null;
-      const deck = q ? countries.filter((c) => q.only.has(c.name)) : [];
-      quizGroups = q
-        ? [
-            [deck.filter((c) => !q.known.has(c.name)), 'gray'],
-            [deck.filter((c) => q.known.has(c.name)), 'accent'],
-          ].filter(([cs]) => cs.length)
-        : [];
+      const groups = new Map();
+      if (q) {
+        for (const c of countries) {
+          if (!q.only.has(c.name)) continue;
+          const key = tintKey(c);
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(c);
+        }
+      }
+      quizGroups = [...groups].map(([key, cs]) => [cs, key]).sort((a, b) => a[1].localeCompare(b[1]));
       quizPaths = null;
       if (hover && !pickable(hover)) hover = null;
       invalidate();
@@ -1611,7 +1637,23 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }
       if (!x && !y && !z) return;
       stopMotion();
-      flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1);
+      flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1, { soft: true });
+    },
+    // A gentle move to a place, without selecting it. `close` zooms in on it
+    // too (see closeK).
+    flyToName(name, { close = false } = {}) {
+      const c = countries.find((x) => x.name === name);
+      if (!c) return;
+      stopMotion();
+      if (close) flyToPoint(c.focus, closeK(c), { soft: true, exact: true });
+      else flyToPoint(c.focus, fitK(c), { soft: true });
+    },
+    // Eases back out to the default zoom, wherever the map is looking.
+    zoomOut() {
+      const center = mode === 'globe' ? [-globe.rot[0], -globe.rot[1]] : screenCenter();
+      if (!center) return;
+      stopMotion();
+      flyToPoint(center, mode === 'globe' ? 1 : flatMinK(), { soft: true });
     },
     // Province lines and capitals (admin.json); a selection made before they
     // arrived reveals them now.

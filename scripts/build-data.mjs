@@ -186,7 +186,7 @@ for (const owner of new Set(Object.values(TERRITORIES))) {
 // Where each place's dot goes and the map centers when it's picked comes from
 // Natural Earth's full-precision 1:10m shapes (to about 10 m), not the
 // simplified ones above: for a place as small as Vatican City those are off
-// by a couple of kilometres, which puts its dot outside it.
+// by a couple of kilometers, which puts its dot outside it.
 const NE = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson';
 const NE_FILE = new URL('../.cache/ne_10m_admin_0_countries.geojson', import.meta.url);
 if (!existsSync(NE_FILE)) {

@@ -7,7 +7,7 @@
 // Overture's own country polygons follow land borders exactly but generalize
 // coastlines, and its land follows the coast exactly but knows no countries,
 // so each country here is land ∩ its territory. Smaller places are cut out
-// first and every later one has the earlier ones taken away, so neighbours
+// first and every later one has the earlier ones taken away, so neighbors
 // share exactly the same edge (and the topology turns it into a border). Land
 // left over where two countries' boundaries don't quite meet goes to the
 // nearest one.

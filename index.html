@@ -70,8 +70,8 @@
     </style>
   </head>
   <body>
-    <!-- Before anything paints: / is the home page (the intro), /globe/ the globe. -->
-    <script>document.body.classList.toggle('intro', !location.pathname.endsWith('/globe/'))</script>
+    <!-- Before anything paints: / is Learn, /globe/ is Explore. -->
+    <script>document.body.classList.add(location.pathname.endsWith('/globe/') ? 'view-explore' : 'view-learn')</script>
 
     <div id="loader" role="progressbar" aria-label="Loading the map" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
       <svg viewBox="-80 -80 160 160" aria-hidden="true">
@@ -235,17 +235,16 @@
     <canvas id="map" aria-label="World map"></canvas>
 
     <header class="bar top">
-      <a class="wordmark" id="home-link" href="/">geolearn</a>
+      <span class="wordmark">geolearn</span>
+      <nav class="views" aria-label="Mode">
+        <a href="/" id="learn-link">Learn</a>
+        <a href="/globe/" id="explore-link">Explore</a>
+      </nav>
       <nav class="actions">
         <button class="link" id="countries-btn" aria-expanded="false" aria-controls="countries">countries</button>
         <button class="link" id="settings-btn" aria-expanded="false" aria-controls="settings">settings</button>
       </nav>
     </header>
-
-    <section class="welcome" aria-label="Welcome">
-      <a href="/globe/" id="enter">Open the globe</a>
-      <a href="/globe/" id="learn-link">Learn</a>
-    </section>
 
     <div class="scrim" id="scrim" hidden></div>
     <section id="settings" class="panel" hidden aria-label="Settings">
@@ -273,40 +272,93 @@
       <p class="empty" id="country-empty" hidden>No matches</p>
     </section>
 
-    <section id="learn" class="panel learn" hidden aria-label="Learn">
-      <div class="panel-head">
-        <span class="label">Learn</span>
-        <span class="count" id="learn-count"></span>
+    <!-- Learn: what to learn, and how. -->
+    <section id="learn" class="dock learn" hidden aria-label="Learn">
+      <header class="learn-head">
+        <h1>Learn</h1>
+        <div class="overall" id="learn-overall"></div>
+      </header>
+
+      <div class="seg" id="learn-mode" role="radiogroup" aria-label="What to learn">
+        <button type="button" role="radio" data-preset="map">Map</button>
+        <button type="button" role="radio" data-preset="flags">Flags</button>
+        <button type="button" role="radio" data-preset="mix">Both</button>
       </div>
-      <ul class="decks" id="decks"></ul>
+
+      <div class="section-head"><span class="label">Decks</span><span class="hint">continents or Earth</span></div>
+      <div class="deck-grid" id="deck-grid"></div>
+
+      <details class="options" id="learn-options">
+        <summary><span class="label">Options</span><span class="chev-box" aria-hidden="true"><i class="chevron"></i></span></summary>
+        <label class="opt switch"><span class="opt-name">Include territories &amp; disputed areas<small>Greenland, Hong Kong, Western Sahara, etc.</small></span><input type="checkbox" id="opt-territories" /></label>
+        <label class="opt switch"><span class="opt-name">Automatically move on after a right answer</span><input type="checkbox" id="opt-autonext" /></label>
+        <button type="button" class="link muted danger" id="opt-reset">Forget all progress</button>
+      </details>
+
+      <footer class="learn-foot">
+        <button type="button" class="primary big" id="learn-start"><span id="learn-start-label">Start</span></button>
+        <p class="start-note" id="learn-start-note"></p>
+      </footer>
     </section>
 
-    <section id="card" class="card" hidden aria-label="Flashcard">
+    <!-- A Learn session: one card at a time. -->
+    <section id="card" class="dock card" hidden aria-label="Quiz">
       <div class="panel-head">
         <span class="label" id="card-deck"></span>
-        <span class="count" id="card-count"></span>
         <button class="link muted" id="card-exit">exit</button>
       </div>
-      <div class="meter" aria-hidden="true"><i id="card-meter"></i></div>
+      <div class="progress-row">
+        <div class="meter" aria-hidden="true"><i id="card-meter"></i></div>
+        <span class="count" id="card-count"></span>
+      </div>
       <div class="card-body" id="card-body" data-state="ask">
-        <div class="card-flag" id="card-flag-box"><img id="card-flag" alt="" /></div>
-        <p class="verdict" id="card-verdict" aria-live="polite"></p>
+        <div class="card-top">
+          <p class="verdict" id="card-verdict" aria-live="polite"></p>
+          <span class="pips" id="card-pips"></span>
+        </div>
+        <!-- Laid out like the Explore sidebar: flag, name, official name, facts. -->
+        <div class="flag card-flag" id="card-flag-box"><img id="card-flag" alt="" /></div>
         <h2 id="card-name"></h2>
         <p class="sub" id="card-sub"></p>
-        <button class="link muted skip" id="card-skip">I don't know</button>
-        <button class="primary" id="card-next">Next <kbd>space</kbd></button>
+        <div class="choices" id="card-choices" hidden></div>
+        <form class="typed" id="card-typed" hidden autocomplete="off">
+          <input id="card-input" type="text" placeholder="Type a country" spellcheck="false" autocapitalize="off" aria-label="Your answer" />
+          <ul class="suggest" id="card-suggest" role="listbox"></ul>
+        </form>
+        <p class="official" id="card-official" hidden></p>
+        <dl class="facts" id="card-facts"></dl>
+        <div class="card-actions">
+          <button type="button" class="link muted skip" id="card-skip">I don't know</button>
+          <button type="button" class="link muted override" id="card-override" title="Count this answer as right">I was right</button>
+          <button type="button" class="primary" id="card-next">Next <kbd>space</kbd></button>
+        </div>
       </div>
       <div class="card-end" id="card-end" hidden aria-live="polite">
         <h2 id="end-title"></h2>
         <p id="end-text"></p>
-        <button class="primary" id="end-btn"></button>
+        <div class="end-stats" id="end-stats"></div>
+        <span class="label" id="end-tricky-head">Trickiest</span>
+        <ul class="tricky" id="end-tricky"></ul>
+        <div class="end-actions">
+          <button type="button" class="ghost" id="end-again">Again</button>
+          <button type="button" class="primary" id="end-done">Back to decks</button>
+        </div>
       </div>
+    </section>
+
+    <!-- A map question's prompt, over the map where your eyes already are. -->
+    <section class="prompt" id="prompt" hidden aria-live="polite">
+      <span class="prompt-label" id="prompt-label"></span>
+      <span class="prompt-name" id="prompt-name"></span>
+      <div class="prompt-slot" id="prompt-slot"></div>
     </section>
 
     <aside id="info" class="info" hidden aria-label="Details" aria-live="polite">
       <div class="panel-head">
         <span class="label" id="info-kind"></span>
-        <button class="link muted" id="info-close">close</button>
+        <span class="head-actions">
+          <button class="link muted" id="info-close">close</button>
+        </span>
       </div>
       <div class="flag" id="info-flag-box" hidden><img id="info-flag" alt="" /></div>
       <h2 id="info-name"></h2>

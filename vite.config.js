@@ -50,8 +50,8 @@ function preloadData() {
   };
 }
 
-// / (the home page) and /globe/ are the same page in two states, so the
-// globe's URL can be opened directly or reloaded: the build writes a copy of
+// / (Learn) and /globe/ (Explore) are the same page in two states, so
+// Explore's URL can be opened directly or reloaded: the build writes a copy of
 // index.html to globe/index.html. Dev and preview serve index.html there
 // anyway (SPA fallback); they just need /globe sent on to /globe/, as static
 // hosts do.

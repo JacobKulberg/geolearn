@@ -2,7 +2,7 @@
 // uses. Source: the world-countries package (facts and flags).
 //
 //   src/data/info.json   official name, capital, area, official languages,
-//                        currencies, neighbours, flag aspect ratio
+//                        currencies, neighbors, flag aspect ratio
 //   src/data/flags.json  every flag as a minified SVG string, in one file so
 //                        the app can fetch them all at once and show any flag
 //                        instantly
@@ -321,7 +321,7 @@ for (const [name, c] of found) {
     area: c.area,
     languages: LANGUAGES[name] ?? Object.values(c.languages ?? {}),
     currencies,
-    // Only neighbours that are on the map, by their display names.
+    // Only neighbors that are on the map, by their display names.
     borders: c.borders.map((b) => nameByCca3.get(b)).filter(Boolean).sort(),
   };
 }

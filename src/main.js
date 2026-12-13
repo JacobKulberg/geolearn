@@ -3,6 +3,7 @@ import { settings, PRESETS } from './settings.js';
 import { isHex } from './color.js';
 import { CONTINENTS, placeOf, regionsOf } from './regions.js';
 import { createLearn } from './learn.js';
+import { feature } from 'topojson-client';
 // The map data ships as its own file (not inside the JS bundle) so it stays
 // cached across app releases; the build preloads it from index.html.
 import dataUrl from './data/world.json?url';
@@ -51,19 +52,18 @@ const continentChips = $('#continent-chips');
 const regionChips = $('#region-chips');
 const countryList = $('#country-list');
 const countryEmpty = $('#country-empty');
-const learnPanel = $('#learn');
 const phone = matchMedia('(max-width: 560px)');
 let selectedName = null; // mirrored from the map, for the list highlight
 let learn = null; // learn mode, set up once the country list is ready
 
 const savedMode = () => (settings.get('mode') === 'flat' ? 'flat' : 'globe');
-// The home page (/) is this same page in its intro state: the globe small,
-// spinning and out of reach, with the controls hidden. /globe/ opens it.
-// index.html sets the class before first paint.
-const inIntro = () => document.body.classList.contains('intro');
-const atHome = () => !location.pathname.endsWith('/globe/');
-const homeUrl = import.meta.env.BASE_URL;
-const globeUrl = `${homeUrl}globe/`;
+// Two views of one page: Learn at / (the point of the app) and Explore at
+// /globe/, the map to wander round. index.html sets the class before first
+// paint.
+const viewFromUrl = () => (location.pathname.endsWith('/globe/') ? 'explore' : 'learn');
+let view = viewFromUrl();
+const learnUrl = import.meta.env.BASE_URL;
+const exploreUrl = `${learnUrl}globe/`;
 
 const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRESETS[0].hex;
 
@@ -85,11 +85,12 @@ function flagUrl(code) {
 // Hovering a place gets its flag ready before the click.
 const warmFlag = (name) => name && INFO[name] && flagUrl(INFO[name].flag);
 
+const topo = await topoReady;
 const map = createMap(canvas, {
-  topo: await topoReady,
-  mode: inIntro() ? 'globe' : savedMode(),
+  topo,
+  mode: savedMode(),
   accent: startAccent,
-  intro: inIntro(),
+  intro: false,
   onHover(name, x, y, of) {
     warmFlag(name);
     // In learn mode the label would give the answer away.
@@ -107,10 +108,10 @@ const map = createMap(canvas, {
     hoverLabel.style.transform = `translate(${left}px, ${top}px)`;
   },
   onSelect(name) {
-    // Learn mode's flashcard takes the sidebar's place.
-    if (name && learn?.active()) return;
-    showInfo(name);
+    // In Learn the card or the decks take the sidebar's place.
+    if (name && view === 'learn') return;
     markSelected(name);
+    showInfo(name);
   },
 });
 
@@ -155,8 +156,7 @@ $('#reset-btn').addEventListener('click', () => settings.reset());
 
 function applyMode(mode, animate) {
   for (const b of toggleButtons) b.setAttribute('aria-checked', String(b.dataset.mode === mode));
-  // The home page is always the globe; the saved mode applies once it opens.
-  if (!inIntro()) map.setMode(mode, { animate });
+  map.setMode(mode, { animate });
 }
 
 for (const b of toggleButtons) {
@@ -176,8 +176,6 @@ applyMode(savedMode(), false);
 const panels = [
   [panel, settingsBtn],
   [countriesPanel, countriesBtn],
-  // Opened from the home page's Learn link, and after a session.
-  [learnPanel, null],
 ];
 
 // Only one panel is open at a time; null closes them all.
@@ -210,6 +208,7 @@ const entries = map
     ...placeOf(name),
   }))
   .sort((a, b) => a.name.localeCompare(b.name));
+const byName = new Map(entries.map((c) => [c.name, c]));
 const countriesOnly = entries.filter((c) => !c.disputed && !c.of && !c.other);
 const disputedOnly = entries.filter((c) => c.disputed);
 // Territories and other places (Antarctica): only ever shown by a search.
@@ -287,8 +286,7 @@ function renderList() {
   const pool = filter.disputed ? disputedOnly : countriesOnly;
   const counted = shown.filter((c) => pool.includes(c)).length;
   const noun = filter.disputed ? 'disputed' : 'countries';
-  countryCount.textContent =
-    counted === pool.length ? `${pool.length} ${noun}` : `${counted} of ${pool.length} ${noun}`;
+  countryCount.textContent = counted === pool.length ? `${pool.length} ${noun}` : `${counted} of ${pool.length} ${noun}`;
   countryEmpty.hidden = shown.length > 0;
   countryList.replaceChildren(
     ...shown.map((c) => {
@@ -348,35 +346,38 @@ renderList();
 
 // ---------- learn mode ----------
 
+// Everything that can be learned: countries, territories and disputed areas
+// (not Antarctica).
+const learnable = entries.filter((c) => !c.other && INFO[c.name]);
 learn = createLearn({
   map,
-  countries: countriesOnly,
+  places: learnable,
   info: INFO,
   flagUrl,
+  // Two flags drawn the same are the same flag.
+  flagKey: (name) => (INFO[name] && flagSvgs?.[INFO[name].flag]) ?? INFO[name]?.flag ?? name,
+  flagsReady,
+  factsOf: (name) => factNodes(name, { links: false }),
+  // For Earth's tile, a globe rising out of it.
+  land: feature(topo, topo.objects.land),
   onStart() {
     openPanel(null);
     map.clearSelection();
     hoverLabel.hidden = true;
     document.body.classList.add('learning');
-    syncInset(true);
   },
-  // Back to the decks, to pick the next one.
   onEnd() {
     document.body.classList.remove('learning');
-    map.setQuiz(null);
-    map.clearSelection();
-    syncInset(true);
-    openPanel(learnPanel);
   },
 });
 
+
 // ---------- info sidebar ----------
 
-const byName = new Map(entries.map((c) => [c.name, c]));
 const areaFormat = (km2) =>
   `${km2.toLocaleString('en', { maximumFractionDigits: km2 < 10 ? 2 : 0 })} km²`;
 
-// A button that selects another place on the map (a neighbour, the owner).
+// A button that selects another place on the map (a neighbor, the owner).
 function placeLink(name) {
   const b = document.createElement('button');
   b.className = 'place';
@@ -389,9 +390,8 @@ function placeLink(name) {
 // to dock it, and 0 otherwise (floating card, phone sheet).
 const docked = matchMedia('(min-width: 720px)');
 const sideWidth = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--side')) || 0;
-// The flashcard sits where the sidebar docks, so it takes the same room.
-const syncInset = (animate) =>
-  map.setInset(info.hidden && !learn?.active() ? 0 : sideWidth(), { animate });
+// Learn's decks and cards sit where the sidebar docks, so take the same room.
+const syncInset = (animate) => map.setInset(info.hidden && view !== 'learn' ? 0 : sideWidth(), { animate });
 docked.addEventListener('change', () => syncInset(false));
 
 const ease = getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() || 'ease-in-out';
@@ -416,29 +416,35 @@ function showInfo(name) {
   infoOfficial.textContent = official ?? '';
   showFlag(name, facts);
 
+  infoFacts.replaceChildren(...factNodes(name));
+  info.scrollTop = 0;
+}
+
+// A place's facts, as the <dt>/<dd> pairs of a <dl class="facts">: the
+// sidebar's, and Learn's once a card is answered. `links` makes the places
+// named in them clickable.
+function factNodes(name, { links = true } = {}) {
+  const c = byName.get(name);
+  if (!c) return [];
+  const facts = INFO[name];
+  const place = (n) => (links ? placeLink(n) : n);
   const rows = [
-    ['Belongs to', c.of && placeLink(c.of)],
+    ['Belongs to', c.of && place(c.of)],
     ['Continent', c.other ? name : c.continent],
     ['Region', c.region],
     [facts?.capital.length > 1 ? 'Capitals' : 'Capital', facts?.capital.join(', ')],
     ['Area', facts?.area && areaFormat(facts.area)],
     [facts?.languages.length > 1 ? 'Languages' : 'Language', facts?.languages.join(', ')],
     [facts?.currencies.length > 1 ? 'Currencies' : 'Currency', facts?.currencies.join(', ')],
-    ['Borders', facts?.borders.length && facts.borders.flatMap((n, i) => [...(i ? [', '] : []), placeLink(n)])],
+    ['Borders', facts?.borders.length && facts.borders.flatMap((n, i) => [...(i ? [', '] : []), place(n)])],
   ];
-  infoFacts.replaceChildren(
-    ...rows
-      .filter(([, v]) => v)
-      .flatMap(([label, v]) => [
-        Object.assign(document.createElement('dt'), { textContent: label }),
-        (() => {
-          const dd = document.createElement('dd');
-          dd.append(...[v].flat());
-          return dd;
-        })(),
-      ]),
-  );
-  info.scrollTop = 0;
+  return rows
+    .filter(([, v]) => v)
+    .flatMap(([label, v]) => {
+      const dd = document.createElement('dd');
+      dd.append(...[v].flat());
+      return [Object.assign(document.createElement('dt'), { textContent: label }), dd];
+    });
 }
 
 function crossfadeInfo() {
@@ -470,7 +476,7 @@ function showFlag(name, facts) {
       if (selectedName === name) infoFlag.src = flagUrl(facts.flag) ?? '';
     }, () => (infoFlagBox.hidden = true));
   }
-  // Neighbours are likely next.
+  // Neighbors are likely next.
   for (const b of facts.borders) warmFlag(b);
 }
 
@@ -486,44 +492,42 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   allLoaded.then(() => navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`)).catch(() => {});
 }
 
-// ---------- home page ----------
+// ---------- views ----------
 
-function setIntro(on) {
-  if (on === inIntro()) return;
-  document.body.classList.toggle('intro', on);
-  if (on) {
-    learn.stop();
-    openPanel(null);
-    map.clearSelection();
-    hoverLabel.hidden = true;
-    map.setIntro(true);
-  } else {
-    // In Mercator, map.js unfolds the little globe into the flat map.
-    map.setIntro(false, { flat: savedMode() === 'flat' });
+function setView(next) {
+  view = next;
+  document.body.classList.toggle('view-learn', next === 'learn');
+  document.body.classList.toggle('view-explore', next === 'explore');
+  for (const a of document.querySelectorAll('.views a')) {
+    a.setAttribute('aria-current', String(a.id === `${next}-link` ? 'page' : false));
   }
+  openPanel(null);
+  hoverLabel.hidden = true;
+  map.clearSelection();
+  if (next === 'learn') learn.show();
+  else learn.hide();
+  syncInset(true);
 }
 
-// Same page, so the links just change the URL and animate between states.
-function linkTo(el, url, on, then) {
+// Same page, so the links just change the URL.
+function linkTo(el, url, to) {
   el.href = url;
   el.addEventListener('click', (e) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    if (on === inIntro()) return;
+    if (view === to) return;
     history.pushState(null, '', url);
-    setIntro(on);
-    then?.();
+    setView(to);
   });
 }
-linkTo($('#enter'), globeUrl, false);
-// Opens the globe with the decks up.
-linkTo($('#learn-link'), globeUrl, false, () => openPanel(learnPanel));
-linkTo($('#home-link'), homeUrl, true);
-addEventListener('popstate', () => setIntro(atHome()));
+linkTo($('#learn-link'), learnUrl, 'learn');
+linkTo($('#explore-link'), exploreUrl, 'explore');
+addEventListener('popstate', () => setView(viewFromUrl()));
+setView(view);
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (openNow()) openPanel(null);
-  // Not mid-quiz, where it would take the country away.
-  else if (!learn.active()) map.clearSelection();
+  // Not in Learn, where it would take the answer away.
+  else if (view === 'explore') map.clearSelection();
 });

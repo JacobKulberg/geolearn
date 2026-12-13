@@ -9,7 +9,16 @@ export const PRESETS = [
   { name: 'Bone', hex: '#e4e1d8' },
 ];
 
-const DEFAULTS = { accent: PRESETS[0].hex, mode: 'globe' };
+const DEFAULTS = {
+  accent: PRESETS[0].hex,
+  mode: 'globe',
+  // Learn: the decks picked, and how it asks.
+  decks: ['c:Europe'],
+  skills: ['map'],
+  territories: false,
+  // After a right answer, move on by itself (after AUTO_MS) or wait for Next.
+  autoNext: true,
+};
 
 function load() {
   try {
@@ -37,13 +46,13 @@ export const settings = {
     }
     listeners.forEach((fn) => fn(key, value));
   },
+  // Only the accent: the rest is what you've picked, not how it looks.
   reset() {
-    for (const [k, v] of Object.entries(DEFAULTS)) {
-      if (k !== 'mode') this.set(k, v);
-    }
+    this.set('accent', DEFAULTS.accent);
   },
   subscribe(fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
   },
 };
+

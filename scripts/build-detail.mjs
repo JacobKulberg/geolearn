@@ -53,7 +53,7 @@ const hash = createHash('sha256');
 // draws world.json. Each level's points are thinned until the largest removed
 // detail is about a pixel at the top of its range (the next level's minPx),
 // and are at most `step` degrees apart so the globe draws long straight
-// borders as curves. Tiles overlap their neighbours by `margin` degrees, a
+// borders as curves. Tiles overlap their neighbors by `margin` degrees, a
 // pixel or more at the level's lowest zoom, so no hairline seams show
 // between them. A tile is about half a screen across at its level's deepest
 // zoom, so little is projected that ends up off screen.
@@ -587,7 +587,7 @@ function segmentDistance([px, py], [ax, ay], [bx, by]) {
 }
 
 // No quantization: keep full precision. Shared borders become shared arcs, so
-// simplifying never opens a gap between neighbours.
+// simplifying never opens a gap between neighbors.
 const topo = topology({ units: { type: 'FeatureCollection', features: neFeatures } });
 // The last 1:10m level is thinned to the app's zoom limit away from
 // street-level detail (MAX_PX in map.js), which is past anything Natural Earth

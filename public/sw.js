@@ -2,7 +2,7 @@
 //
 // - Built assets (/assets/*) have content hashes in their names, so they never
 //   change: served cache-first.
-// - The pages (home and /globe/) are served from cache immediately and
+// - The pages (Learn at / and Explore at /globe/) are served from cache immediately and
 //   refreshed in the background (stale-while-revalidate). A new deploy
 //   therefore shows up on the visit after it is fetched.
 // - Whenever a fresh page arrives, cached assets referenced by none of the

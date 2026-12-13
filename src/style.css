@@ -456,149 +456,344 @@ a:focus-visible {
 
 .scrim { display: none; }
 
-/* learn mode: the deck list, then a flashcard in the sidebar's place */
+/* ---------- views: Learn and Explore ---------- */
 
-.learn { width: 280px; }
-.decks {
-  list-style: none;
-  margin: 4px -8px 0;
-  padding: 0;
-}
-.decks button {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 1px 12px;
-  width: 100%;
-  padding: 8px;
-  text-align: left;
-  border-radius: 4px;
-}
-.decks button:hover:not(:disabled) { background: var(--bg); }
-.decks .deck-meta {
-  grid-column: 1;
-  font: 11px var(--mono);
-  color: var(--muted);
-}
-.decks .deck-state {
-  grid-row: 1 / 3;
-  grid-column: 2;
-  align-self: center;
-  font: 11px var(--mono);
-  color: var(--accent);
-}
-.decks .final {
-  margin-top: 6px;
-  border-top: 1px dashed var(--line);
-  border-radius: 0 0 4px 4px;
-  padding-top: 12px;
-}
-.decks .final .deck-title { font-weight: 600; }
-.decks button:disabled { cursor: default; }
-.decks button:disabled .deck-title,
-.decks button:disabled .deck-state { color: var(--muted); }
-
-.learning .actions { display: none; }
-
-.card {
-  position: fixed;
-  top: 50%;
-  left: max(var(--pad), env(safe-area-inset-left));
-  width: 280px;
-  padding: 8px 16px 16px;
-  background: var(--surface);
+.views {
+  display: flex;
+  gap: 2px;
+  margin-right: auto;
+  margin-left: 6px;
+  padding: 3px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  backdrop-filter: blur(6px);
+}
+.views a {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: 500 13px var(--font);
+  color: var(--muted);
+  text-decoration: none;
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.views a:hover { color: var(--fg); }
+.views a[aria-current="page"] {
+  color: var(--bg);
+  background: var(--accent);
+}
+/* Explore's tools aren't Learn's. */
+.view-learn #countries-btn { display: none; }
+.view-learn .info { display: none; }
+.learning .views, .learning .actions { visibility: hidden; }
+
+/* ---------- the dock: Learn's home screen and its cards ---------- */
+
+.dock {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--side, 420px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
   z-index: 5;
-  transform: translateY(-50%);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: max(14px, env(safe-area-inset-top)) var(--pad) max(var(--pad), env(safe-area-inset-bottom))
+    max(var(--pad), env(safe-area-inset-left));
   transition:
     transform var(--dur) var(--ease),
     opacity var(--dur) var(--ease),
     display var(--dur) allow-discrete;
 }
-.card[hidden] {
+.dock > * { flex-shrink: 0; }
+.dock[hidden] {
   display: none;
-  transform: translate(calc(-100% - 24px), -50%);
+  opacity: 0;
+  transform: translateX(-12px);
 }
 @starting-style {
-  .card:not([hidden]) { transform: translate(calc(-100% - 24px), -50%); }
-}
-.card .panel-head { gap: 12px; }
-.card .count { margin-left: auto; color: var(--muted); }
-
-.meter {
-  height: 3px;
-  margin: 2px 0 14px;
-  background: var(--line);
-  border-radius: 2px;
-  overflow: hidden;
-}
-.meter i {
-  display: block;
-  height: 100%;
-  width: 0;
-  background: var(--accent);
-  transition: width var(--dur) var(--ease);
+  .dock:not([hidden]) { opacity: 0; transform: translateX(-12px); }
 }
 
-/* One card: a country to find, then the verdict once you've clicked. */
-.card-body {
+.learn-head {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  min-height: 44px;
+  margin-bottom: 18px;
 }
-.card-body[hidden] { display: none; }
+.learn-head h1 {
+  margin: 6px 0 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.overall {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.overall .stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0.55;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.overall .stat.on { opacity: 1; }
+.overall .stat b {
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.overall .stat b small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.overall .stat > span:not(.bar-stack) { font: 10px var(--mono); color: var(--muted); letter-spacing: 0.02em; white-space: nowrap; }
+/* Every bar at the same height, whatever's above it. */
+.overall .bar-stack { height: 3px; margin-top: auto; }
 
-/* Until you've answered, a blank where the flag goes (the flag would be a
-   clue), so the card keeps its height. */
-.card-flag {
+/* Segmented control. */
+.seg {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+/* The pill slides under the picked option (--i, set by learn.js). */
+#learn-mode::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 7px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / 0.3);
+  transform: translateX(calc(var(--i, 0) * 100%));
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+#learn-mode button { position: relative; }
+#learn-mode button[aria-checked="true"] { background: none; box-shadow: none; }
+.seg button {
+  height: 36px;
+  border-radius: 7px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.seg button:hover { color: var(--fg); }
+.seg button[aria-checked="true"] {
+  color: var(--fg);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / 0.3);
+}
+.seg.small { display: inline-grid; min-width: 140px; }
+.seg.small button { height: 28px; padding: 0 10px; font-size: 12px; }
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin: 22px 0 10px;
+}
+.hint { font-size: 12px; color: var(--muted); }
+
+/* Deck tiles: the continents in two columns, then Earth on its own. */
+.deck-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.deck {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-height: 78px;
+  padding: 11px 12px 12px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.deck:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.deck:active:not(:disabled) { transform: scale(0.98); }
+.deck[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.deck.partial {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg));
+}
+.deck:disabled { cursor: default; opacity: 0.55; }
+.deck-title {
   display: flex;
   align-items: center;
-  height: var(--card-flag-h, 120px);
-  margin-bottom: 14px;
-}
-.card-flag[hidden] {
-  display: flex;
-  border: 1px dashed var(--line);
-  border-radius: 6px;
-}
-.card-flag[hidden] img { display: none; }
-.card-flag img {
-  display: block;
-  width: min(100%, calc(var(--card-flag-h, 120px) * var(--r, 1.5)));
-  aspect-ratio: var(--r, 1.5);
-  filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
-}
-
-.verdict {
-  margin: 0 0 4px;
-  font: 11px var(--mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.card-body[data-state="right"] .verdict { color: var(--accent); }
-.card-body[data-state="wrong"] .verdict { color: #e8817a; }
-
-.card-body h2, .card-end h2 {
-  margin: 0;
-  font-size: 22px;
+  gap: 6px;
   font-weight: 500;
-  letter-spacing: -0.01em;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
+  line-height: 1.2;
 }
-.card-body .sub {
-  margin: 4px 0 12px;
-  min-height: 1.4em;
+.deck-head {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.deck-pct { font: 500 11px var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+.deck.done .deck-pct { color: var(--accent); }
+.deck-meta {
+  width: 100%;
+  font: 10px var(--mono);
+  letter-spacing: -0.01em;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Mastery colors, one per level: red when missed, up through to green. */
+:root {
+  --lv1: #e8817a;
+  --lv2: #eba05f;
+  --lv3: #e8cf62;
+  --lv4: #b9dc8f;
+  --lv5: #62c46e;
+}
+/* Progress: one segment per level, mastered first, over what's left. */
+.bar-stack {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  margin-top: auto;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--line);
+}
+.bar-stack i { display: block; height: 100%; transition: width var(--dur) var(--ease); }
+.bar-stack .l1 { background: var(--lv1); }
+.bar-stack .l2 { background: var(--lv2); }
+.bar-stack .l3 { background: var(--lv3); }
+.bar-stack .l4 { background: var(--lv4); }
+.bar-stack .l5 { background: var(--lv5); }
+
+/* Options. */
+.options {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.options summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+.options summary::-webkit-details-marker { display: none; }
+.chevron {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 6l4.5 4.5L12.5 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 6l4.5 4.5L12.5 6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform var(--dur) var(--ease);
+}
+.chev-box {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--fg);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.options summary { padding: 6px 0; }
+.options summary .label { font-size: 12px; color: var(--fg); }
+.options:not([open]) summary:hover .chev-box { background: var(--line); }
+.options[open] .chev-box { color: var(--bg); background: var(--accent); box-shadow: none; }
+.options[open] .chevron { transform: rotate(180deg); }
+.opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px dashed var(--line);
   font-size: 13px;
+}
+.opt-name { display: flex; flex-direction: column; gap: 2px; }
+.opt-name small { font-size: 11px; color: var(--muted); }
+input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.switch { cursor: pointer; }
+.switch input {
+  appearance: none;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--line);
+  position: relative;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.switch input::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--fg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.switch input:checked { background: var(--accent); }
+.switch input:checked::after { transform: translateX(14px); background: var(--bg); }
+.danger { color: #e8817a; margin-top: 4px; }
+.danger:hover { color: #f2a19b; }
+
+/* Start, stuck to the bottom of the dock. */
+.learn-foot {
+  position: sticky;
+  bottom: calc(-1 * max(var(--pad), env(safe-area-inset-bottom)));
+  margin: auto calc(-1 * var(--pad)) calc(-1 * max(var(--pad), env(safe-area-inset-bottom)));
+  padding: 14px var(--pad) max(var(--pad), env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--surface) 22%);
+}
+.learn-foot .primary { width: 100%; }
+.start-note {
+  margin: 8px 0 0;
+  min-height: 1.4em;
+  text-align: center;
+  font: 11px var(--mono);
   color: var(--muted);
 }
-/* Asking: "I don't know". Answered: Next. Same height either way. */
-.card-body .skip {
-  align-self: flex-start;
-  min-height: 44px;
-}
-.card-body[data-state="ask"] #card-next,
-.card-body:not([data-state="ask"]) .skip { display: none; }
 
 .primary {
   display: inline-flex;
@@ -606,15 +801,25 @@ a:focus-visible {
   justify-content: center;
   gap: 8px;
   min-height: 44px;
-  padding: 0 14px;
-  font: 500 13px var(--mono);
+  padding: 0 16px;
+  font: 600 13px var(--font);
   color: var(--bg);
   background: var(--accent);
-  border-radius: 6px;
+  border-radius: 8px;
   transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
-.primary:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
-.primary:active { transform: scale(0.97); }
+.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 82%, white); }
+.primary:active:not(:disabled) { transform: scale(0.97); }
+.primary:disabled { opacity: 0.45; cursor: default; }
+.primary.big { min-height: 52px; font-size: 15px; border-radius: 10px; }
+.ghost {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.ghost:hover { box-shadow: inset 0 0 0 1px var(--muted); }
 kbd {
   font: 10px var(--mono);
   opacity: 0.6;
@@ -623,19 +828,356 @@ kbd {
   kbd { display: none; }
 }
 
-.card-end[hidden] { display: none; }
-.card-end p {
-  margin: 6px 0 18px;
+.head-actions { display: flex; align-items: center; gap: 6px; }
+.country-list li { display: flex; align-items: center; gap: 2px; }
+.country-list li > button[data-name] { flex: 1; min-width: 0; }
+
+/* ---------- a card ---------- */
+
+.card .panel-head { min-height: 44px; gap: 12px; }
+.card .panel-head .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 26px;
+}
+.progress-row .count { color: var(--muted); font-size: 11px; }
+.meter {
+  flex: 1;
+  height: 6px;
+  background: var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.meter i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: width var(--dur) var(--ease);
+}
+
+.card-body { display: flex; flex-direction: column; }
+.card-body[hidden] { display: none; }
+.card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.verdict {
+  margin: 0;
+  font: 11px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.verdict { transition: color 300ms ease-out; }
+.card-body[data-state="right"] .verdict { color: var(--accent); }
+.card-body[data-state="wrong"] .verdict { color: #e8817a; }
+
+/* The card's level: five pips, filling as it's learned. */
+.pips { display: flex; gap: 3px; }
+.pips i {
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  transition: background var(--dur) var(--ease);
+}
+.pips { --lv: var(--line); }
+.pips[data-level="1"] { --lv: var(--lv1); }
+.pips[data-level="2"] { --lv: var(--lv2); }
+.pips[data-level="3"] { --lv: var(--lv3); }
+.pips[data-level="4"] { --lv: var(--lv4); }
+.pips[data-level="5"] { --lv: var(--lv5); }
+.pips i.on { background: var(--lv); }
+.pips i.up { animation: pip-up 600ms var(--ease); }
+.pips i.down { animation: pip-down 600ms var(--ease); }
+.pips i { flex: none; }
+@keyframes pip-up { 40% { transform: scaleY(2.2); background: color-mix(in srgb, var(--accent) 60%, white); } }
+@keyframes pip-down { 40% { transform: scaleY(2.2); background: #e8817a; } }
+
+/* The card is laid out like the Explore sidebar, and sized the same: the
+   flag in its box (.flag), the name, the official name and the facts. Its
+   flag and name are kept hidden while they'd give the answer away, their
+   space held so nothing moves when they show. */
+.card-flag img { transition: opacity 280ms ease-out; }
+.card-flag.veiled img { opacity: 0; transition: none; }
+/* Picking the flag: the choices are the flags. */
+.card-body[data-skill="pick"] .card-flag { display: none; }
+
+.card-body h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.card-end h2 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+#card-name { transition: opacity 280ms ease-out; }
+#card-name.veiled { opacity: 0; transition: none; }
+/* A hint while asking ("Anywhere in Europe"); gone once answered. */
+.card-body .sub {
+  margin: 4px 0 0;
   font-size: 13px;
   color: var(--muted);
 }
-.card-end .primary { width: 100%; }
+.card-body:not([data-state="ask"]) .sub { display: none; }
+.card-body .official, .card-body .facts > * { animation: fade-in 320ms ease-out both; }
+.card-body .facts:empty { display: none; }
+/* The buttons sit at the foot of the sidebar, so the facts coming in never
+   move them. */
+.card:has(.card-body:not([hidden])) { padding-bottom: 0; }
+.card-body { flex: 1 0 auto; }
+.card-body .card-actions {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  padding: 14px 0 max(var(--pad), env(safe-area-inset-bottom));
+  background: var(--surface);
+}
+@keyframes fade-in { from { opacity: 0; } }
+
+/* Choices: names in a column, or flags in a grid. */
+.choices { display: grid; gap: 8px; margin-top: 16px; }
+.choices[hidden] { display: none; }
+.choices button {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease),
+    opacity 300ms ease-out,
+    box-shadow 300ms ease-out;
+}
+.choices button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.choices button:active:not(:disabled) { transform: scale(0.98); }
+.choices button:disabled { cursor: default; }
+.choices button.right {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.choices button.wrong {
+  border-color: #e8817a;
+  background: color-mix(in srgb, #e8817a 14%, var(--bg));
+}
+.choices button:disabled:not(.right):not(.wrong) { opacity: 0.45; }
+.choices.names button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 14px;
+  text-align: left;
+  font-size: 15px;
+}
+.choices.names kbd {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  opacity: 1;
+  color: var(--muted);
+}
+.choices.flags { grid-template-columns: 1fr 1fr; }
+.choices.flags button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 118px;
+  padding: 12px 10px 26px;
+}
+.choices.flags img {
+  display: block;
+  max-width: 100%;
+  height: 64px;
+  aspect-ratio: var(--r, 1.5);
+  object-fit: contain;
+  filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
+}
+.choices.flags kbd { position: absolute; top: 6px; left: 8px; }
+.choices .flag-name {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  animation: fade-in 300ms ease-out both;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.2;
+}
+.choices .right .flag-name { color: var(--fg); }
+
+/* Typing. */
+.typed { position: relative; margin-top: 16px; }
+.typed[hidden] { display: none; }
+.typed input {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  font: 16px var(--font);
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+}
+.typed input:focus { border-color: var(--accent); }
+.typed input::placeholder { color: var(--muted); }
+.card-body[data-state="right"] .typed input { border-color: var(--accent); }
+.card-body[data-state="wrong"] .typed input { border-color: #e8817a; text-decoration: line-through; }
+.suggest {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 0.45);
+  animation: fade-in 160ms ease-out;
+}
+.suggest:empty { display: none; }
+.suggest li {
+  padding: 8px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--muted);
+}
+.suggest li:hover, .suggest li[aria-selected="true"] { background: var(--bg); color: var(--fg); }
+.typed input { transition: border-color 300ms ease-out; }
+
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+.card-actions .skip { min-height: 44px; margin-right: auto; }
+.card-actions #card-next { margin-left: auto; min-width: 120px; }
+.card-body[data-state="ask"] #card-next,
+.card-body:not([data-state="ask"]) .skip { display: none; }
+/* "I was right" only shows after a wrong answer. */
+.card-actions .override { min-height: 44px; margin-right: auto; animation: fade-in 300ms ease-out both; }
+.card-actions .override:hover { color: var(--fg); }
+.card-body:not([data-state="wrong"]) .override { display: none; }
+
+/* The end of a session. */
+.card-end[hidden] { display: none; }
+.card-end { display: flex; flex-direction: column; }
+.card-end p {
+  margin: 8px 0 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.end-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 22px;
+}
+.end-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.end-stats b { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.end-stats div:first-child b { color: var(--accent); }
+.end-stats span { font: 11px var(--mono); color: var(--muted); }
+.end-stats:empty { display: none; }
+.label[hidden] { display: none; }
+.tricky {
+  list-style: none;
+  margin: 8px 0 20px;
+  padding: 0;
+}
+.tricky li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.tricky img, .tricky .noflag {
+  width: 30px;
+  height: 20px;
+  object-fit: contain;
+  flex: none;
+}
+.tricky-name { flex: 1; min-width: 0; }
+.tricky-n { font: 11px var(--mono); color: #e8817a; }
+.end-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 8px; }
+.end-actions .primary { flex: 1; }
+.end-actions [hidden] { display: none; }
+
+/* Not wide enough to dock: the dock is a sheet over the bottom of the map. */
+@media (max-width: 719px) {
+  .dock {
+    top: auto;
+    right: 0;
+    width: auto;
+    max-height: 62dvh;
+    border-right: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 16px 16px 0 0;
+    padding: 14px max(var(--pad), env(safe-area-inset-right)) max(var(--pad), env(safe-area-inset-bottom))
+      max(var(--pad), env(safe-area-inset-left));
+  }
+  .dock[hidden] { transform: translateY(24px); }
+  @starting-style {
+    .dock:not([hidden]) { transform: translateY(24px); }
+  }
+  .learn-head { margin-bottom: 12px; }
+  .learn-head h1 { display: none; }
+  .card { max-height: 70dvh; }
+  .card .progress-row { margin-bottom: 14px; }
+  .card-body h2 { font-size: 20px; }
+  .card-end h2 { font-size: 24px; }
+  .choices.flags button { height: 92px; }
+  .choices.flags img { height: 44px; }
+  .learning .toggle { display: none; }
+  .view-learn .toggle { display: none; }
+}
 
 /* Wide screens: the sidebar docks to the left edge, top to bottom, and the
    map and bars move over to the space beside it, so the selected place is
    never underneath. */
 @media (min-width: 720px) {
-  :root { --side: 320px; }
+  :root { --side: 420px; }
   .info {
     top: 0;
     bottom: 0;
@@ -650,31 +1192,7 @@ kbd {
   .info .panel-head { min-height: 44px; margin-bottom: 10px; }
   /* The map itself stays full size and eases its center over (map.js). */
   body:has(.info:not([hidden])) .bar,
-  .learning .bar { left: var(--side); }
-}
-
-/* Too narrow to sit beside the map: the card is a bottom sheet. */
-@media (max-width: 719px) {
-  .card {
-    top: auto;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: auto;
-    --card-flag-h: 56px;
-    border-radius: 12px 12px 0 0;
-    border-width: 1px 0 0;
-    padding: 8px max(var(--pad), env(safe-area-inset-right))
-      max(var(--pad), env(safe-area-inset-bottom))
-      max(var(--pad), env(safe-area-inset-left));
-    transform: none;
-  }
-  .card[hidden] { transform: translateY(100%); }
-  @starting-style {
-    .card:not([hidden]) { transform: translateY(100%); }
-  }
-  .card-flag { margin-bottom: 10px; }
-  .learning .toggle { display: none; }
+  .view-learn .bar { left: var(--side); }
 }
 
 /* phones */
@@ -752,70 +1270,237 @@ kbd {
   .custom input { width: 34px; height: 34px; }
 }
 
-/* home page: the globe small and spinning, the controls tucked away until
-   it's opened. map.js grows and shrinks the globe; this fades the UI. */
-
-/* Centered just under the small globe. --intro-r is its radius, from map.js:
-   radiusFor() at INTRO_K (0.3), i.e. 0.86 (desktop) or 0.94 (phones) of half
-   the smaller side, times 0.3. */
-.welcome {
-  --intro-r: calc(min(100vw, 100dvh) * 0.129);
-  position: fixed;
-  left: 50%;
-  top: calc(50dvh + var(--intro-r) + 36px);
-  transform: translateX(-50%);
-  /* Going home, wait until the globe has shrunk out of the way (map.js
-     INTRO_MS is 1100ms) before fading in; it leaves straight away. */
-  transition: opacity var(--dur) var(--ease) 950ms, visibility 0s 950ms;
-  display: flex;
-  gap: 10px;
+@media (prefers-reduced-motion: reduce) {
+  #map, .bar, .panel, .info, .scrim, .dock, .actions, .toggle, .meter i, .bar-stack i { transition: none; }
 }
-.welcome a {
-  display: inline-flex;
-  white-space: nowrap;
+
+/* ---------- the map prompt: what to find, over the map ---------- */
+
+.prompt {
+  position: fixed;
+  top: calc(max(14px, env(safe-area-inset-top)) + 54px);
+  left: calc(var(--side, 0px) + (100vw - var(--side, 0px)) / 2);
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  min-height: 52px;
-  padding: 0 28px;
-  font: 500 15px var(--mono);
+  gap: 4px;
+  width: max-content;
+  max-width: min(520px, calc(100vw - var(--side, 0px) - 32px));
+  padding: 12px 24px 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 34px rgb(0 0 0 / 0.4);
+  transition: border-color 300ms ease-out, box-shadow 300ms ease-out;
+}
+.prompt[hidden] { display: none; }
+.prompt[data-state="right"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 12px 34px rgb(0 0 0 / 0.4);
+}
+.prompt[data-state="wrong"] {
+  border-color: #e8817a;
+  box-shadow: 0 0 0 3px rgb(232 129 122 / 0.2), 0 12px 34px rgb(0 0 0 / 0.4);
+}
+.prompt-label {
+  font: 11px var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  transition: color 300ms ease-out;
+}
+.prompt[data-state="right"] .prompt-label { color: var(--accent); }
+.prompt[data-state="wrong"] .prompt-label { color: #e8817a; }
+.prompt-name {
+  font-size: 32px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.prompt-name[hidden] { display: none; }
+.prompt-slot:empty { display: none; }
+.prompt-slot { width: 100%; }
+.prompt .choices { margin-top: 8px; }
+.prompt .choices.names {
+  grid-template-columns: 1fr 1fr;
+  width: min(460px, calc(100vw - var(--side, 0px) - 80px));
+}
+.prompt .choices.names button { min-height: 44px; font-size: 14px; }
+.prompt .typed { width: min(360px, calc(100vw - var(--side, 0px) - 80px)); margin: 8px auto 0; }
+/* The card mirrors the prompt, so it needn't repeat the question. */
+.card-body[data-state="ask"]:is([data-mode="find"], [data-mode="find-hard"]) #card-name { opacity: 0.5; }
+
+@media (max-width: 719px) {
+  .prompt { padding: 10px 16px 12px; }
+  .prompt-name { font-size: 24px; }
+}
+
+/* ---------- right or wrong, at a glance ---------- */
+
+.burst {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 30;
+  pointer-events: none;
+  translate: var(--x) var(--y);
+}
+.burst .badge {
+  position: absolute;
+  left: -26px;
+  top: -26px;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
   color: var(--bg);
   background: var(--accent);
-  border-radius: 8px;
-  text-decoration: none;
-  transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent), 0 8px 24px rgb(0 0 0 / 0.4);
+  animation: badge-pop 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
-.welcome a:active { transform: scale(0.97); }
-.welcome a:focus-visible { outline-offset: 4px; }
-#enter:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
-/* Learn: the same size, outlined. */
-#learn-link {
-  color: var(--accent);
-  background: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+.burst.big .badge { left: -34px; top: -34px; width: 68px; height: 68px; background: #facc15; box-shadow: 0 0 0 8px rgb(250 204 21 / 0.25), 0 8px 24px rgb(0 0 0 / 0.4); animation-duration: 1350ms; }
+.burst.wrong .badge {
+  background: #e8817a;
+  box-shadow: 0 0 0 6px rgb(232 129 122 / 0.22), 0 8px 24px rgb(0 0 0 / 0.4);
+  animation-name: badge-shake;
 }
-#learn-link:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-
-/* Fade in once the globe has mostly grown; out straight away. */
-.actions, .toggle {
-  transition: opacity var(--dur) var(--ease) 600ms, visibility 0s 600ms;
+.burst svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-body:not(.intro) .welcome,
-.intro .actions,
-.intro .toggle,
-.intro .hover-label {
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity var(--dur) var(--ease), visibility 0s var(--dur);
+.burst.big svg { width: 34px; height: 34px; }
+.burst path {
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  animation: draw 320ms 90ms ease-out forwards;
 }
-.intro #map {
-  pointer-events: none;
-  cursor: default;
+.burst .p {
+  position: absolute;
+  left: -3.5px;
+  top: -3.5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--c);
+  animation: particle 850ms cubic-bezier(0.15, 0.8, 0.3, 1) forwards;
 }
-
-@media (max-width: 560px) {
-  .welcome { --intro-r: calc(min(100vw, 100dvh) * 0.141); }
+.burst.big .p { width: 9px; height: 9px; animation-duration: 1250ms; }
+.burst .txt {
+  position: absolute;
+  top: 36px;
+  left: 0;
+  translate: -50% 0;
+  white-space: nowrap;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font: 600 13px var(--font);
+  color: var(--bg);
+  background: var(--accent);
+  animation: txt-rise 950ms ease-out forwards;
 }
-
+.burst.big .txt { top: 46px; font-size: 16px; background: #facc15; animation-duration: 1350ms; }
+@keyframes badge-pop {
+  0% { transform: scale(0.3); opacity: 0; }
+  22% { transform: scale(1.08); opacity: 1; }
+  38% { transform: scale(1); }
+  72% { transform: scale(1); opacity: 1; }
+  100% { transform: scale(0.85) translateY(-10px); opacity: 0; }
+}
+@keyframes badge-shake {
+  0% { transform: scale(0.5); opacity: 0; }
+  18% { transform: scale(1); opacity: 1; }
+  30% { transform: translateX(-6px); }
+  42% { transform: translateX(5px); }
+  54% { transform: translateX(-3px); }
+  64% { transform: none; }
+  78% { opacity: 1; }
+  100% { opacity: 0; transform: scale(0.9); }
+}
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes particle {
+  0% { transform: translate(0, 0) rotate(0) scale(1); opacity: 1; }
+  100% { transform: translate(var(--dx), calc(var(--dy) + 24px)) rotate(var(--r)) scale(0.4); opacity: 0; }
+}
+@keyframes txt-rise {
+  0%, 15% { opacity: 0; transform: translateY(6px); }
+  30% { opacity: 1; transform: none; }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-6px); }
+}
 @media (prefers-reduced-motion: reduce) {
-  #map, .bar, .panel, .info, .scrim, .welcome, .welcome a, .actions, .toggle, .card, .meter i { transition: none; }
+  .burst .badge, .burst .txt { animation: fade-out 900ms ease-out forwards; }
+  .burst path { animation: none; stroke-dashoffset: 0; }
+  @keyframes fade-out { 70% { opacity: 1; } 100% { opacity: 0; } }
 }
+
+/* The Next button fills up while a right answer counts down to moving on. */
+#card-next { position: relative; overflow: hidden; isolation: isolate; }
+#card-next::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--bg) 22%, transparent);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+#card-next.counting::before { animation: auto-fill var(--auto, 1.5s) linear forwards; }
+@keyframes auto-fill { to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { #card-next.counting::before { animation: none; } }
+
+/* Hidden for a moment after a click, so it doesn't cover the popup. */
+html.no-cursor, html.no-cursor * { cursor: none !important; }
+
+/* One line, however long the verdict: a wrap would push the card down. */
+.verdict { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Earth: the final boss, set apart below the continents and full width,
+   with the top of the globe rising out of the bottom of the tile. */
+.deck-or {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0 2px;
+  font: 10px var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.deck-or::before, .deck-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.deck.earth {
+  grid-column: 1 / -1;
+  min-height: 150px;
+  padding-bottom: 74px;
+  overflow: hidden;
+  isolation: isolate;
+}
+.deck.earth > :not(.earth-art) { position: relative; z-index: 1; }
+.deck.earth .deck-title { font-size: 18px; font-weight: 600; }
+.earth-art {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  width: 100%;
+  height: 90px;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.85;
+  transition: opacity var(--dur-fast) var(--ease), transform var(--dur) var(--ease);
+}
+.deck.earth:hover .earth-art, .deck.earth[aria-pressed="true"] .earth-art { opacity: 1; }
+/* Picked, it rises a little further out. */
+.deck.earth[aria-pressed="true"] .earth-art { transform: translateY(-4px); }
