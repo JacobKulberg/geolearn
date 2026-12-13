@@ -3,6 +3,7 @@ import { settings, PRESETS } from './settings.js';
 import { isHex } from './color.js';
 import { CONTINENTS, placeOf, regionsOf } from './regions.js';
 import { createLearn } from './learn.js';
+import { swapSide } from './motion.js';
 import { feature } from 'topojson-client';
 // The map data ships as its own file (not inside the JS bundle) so it stays
 // cached across app releases; the build preloads it from index.html.
@@ -210,13 +211,20 @@ const entries = map
   .sort((a, b) => a.name.localeCompare(b.name));
 const byName = new Map(entries.map((c) => [c.name, c]));
 const countriesOnly = entries.filter((c) => !c.disputed && !c.of && !c.other);
-const disputedOnly = entries.filter((c) => c.disputed);
-// Territories and other places (Antarctica): only ever shown by a search.
-const territoriesOnly = entries.filter((c) => c.of || c.other);
+const disputedOnly = entries.filter((c) => c.disputed && !c.of);
+const territoriesOnly = entries.filter((c) => c.of);
+// Other places (Antarctica): only ever shown by a search.
+const othersOnly = entries.filter((c) => c.other && !c.of && !c.disputed);
 
-// Disputed areas get their own chip in every row: on the top row it lists all
-// of them, on a continent's region row it lists the ones in that continent.
-const filter = { continent: null, region: null, disputed: false, query: '' };
+// What the list shows: countries, disputed areas or territories. The last two
+// get their own chip in every row: on the top row it lists all of them, on a
+// continent's region row the ones in that continent.
+const KINDS = {
+  countries: { list: countriesOnly, noun: 'countries' },
+  disputed: { list: disputedOnly, noun: 'disputed', chip: 'Disputed' },
+  territories: { list: territoriesOnly, noun: 'territories', chip: 'Territories' },
+};
+const filter = { continent: null, region: null, kind: 'countries', query: '' };
 
 function chip(label, count, pressed, onClick, extra = '') {
   const b = document.createElement('button');
@@ -230,36 +238,40 @@ function chip(label, count, pressed, onClick, extra = '') {
 const countIn = (list, key, value) => list.filter((c) => c[key] === value).length;
 
 function renderChips() {
-  const { continent, region, disputed } = filter;
+  const { continent, region, kind } = filter;
+  // The chips for disputed areas and territories, in a continent (or all).
+  const kindChips = (where) =>
+    ['disputed', 'territories'].flatMap((k) => {
+      const n = where ? countIn(KINDS[k].list, 'continent', where) : KINDS[k].list.length;
+      return n ? [chip(KINDS[k].chip, n, kind === k && continent === where, () => setFilter(where, null, k), k)] : [];
+    });
   continentChips.replaceChildren(
-    chip('All', countriesOnly.length, !continent && !disputed, () => setFilter(null, null, false)),
+    chip('All', countriesOnly.length, !continent && kind === 'countries', () => setFilter(null, null, 'countries')),
     ...CONTINENTS.map((k) =>
-      chip(k, countIn(countriesOnly, 'continent', k), continent === k, () => setFilter(k, null, false)),
+      chip(k, countIn(countriesOnly, 'continent', k), continent === k, () => setFilter(k, null, 'countries')),
     ),
-    chip('Disputed', disputedOnly.length, !continent && disputed, () => setFilter(null, null, true), 'disputed'),
+    ...kindChips(null),
   );
 
   const regions = continent ? regionsOf(continent) : [];
-  const disputedHere = continent ? countIn(disputedOnly, 'continent', continent) : 0;
-  // A continent with a single region and nothing disputed (South America) has
-  // nothing to narrow.
-  const showRow = regions.length > 1 || disputedHere > 0;
+  const kindsHere = continent ? kindChips(continent) : [];
+  // A continent with a single region and nothing disputed or held by another
+  // country has nothing to narrow.
+  const showRow = regions.length > 1 || kindsHere.length > 0;
   regionChips.hidden = !showRow;
   regionChips.replaceChildren(
     ...(!showRow
       ? []
       : [
-          chip('All', countIn(countriesOnly, 'continent', continent), !region && !disputed, () =>
-            setFilter(continent, null, false),
+          chip('All', countIn(countriesOnly, 'continent', continent), !region && kind === 'countries', () =>
+            setFilter(continent, null, 'countries'),
           ),
           ...(regions.length > 1
             ? regions.map((r) =>
-                chip(r, countIn(countriesOnly, 'region', r), region === r, () => setFilter(continent, r, false)),
+                chip(r, countIn(countriesOnly, 'region', r), region === r, () => setFilter(continent, r, 'countries')),
               )
             : []),
-          ...(disputedHere
-            ? [chip('Disputed', disputedHere, disputed, () => setFilter(continent, null, true), 'disputed')]
-            : []),
+          ...kindsHere,
         ]),
   );
 }
@@ -269,15 +281,16 @@ const matchesPlace = (c) =>
 
 function visible() {
   const q = fold(filter.query.trim());
-  const pool = filter.disputed ? disputedOnly : countriesOnly;
+  const pool = KINDS[filter.kind].list;
   const shown = pool.filter((c) => matchesPlace(c) && (!q || c.key.includes(q)));
   if (!q) return shown;
-  // A search in the countries view also turns up matching disputed areas and
-  // territories, so typing "Palestine" or "Greenland" never comes back empty.
-  // They stay out of the unfiltered list and its counts.
-  const extra = filter.disputed
-    ? []
-    : [...disputedOnly, ...territoriesOnly].filter((c) => matchesPlace(c) && c.key.includes(q));
+  // A search in the countries view also turns up matching disputed areas,
+  // territories and Antarctica, so typing "Palestine" or "Greenland" never
+  // comes back empty. They stay out of the unfiltered list and its counts.
+  const extra =
+    filter.kind !== 'countries'
+      ? []
+      : [...disputedOnly, ...territoriesOnly, ...othersOnly].filter((c) => matchesPlace(c) && c.key.includes(q));
   // Names that start with the search first, then names with it anywhere, then
   // places found by their country's name ("united states" finds Guam).
   const rank = (c) => {
@@ -289,9 +302,9 @@ function visible() {
 
 function renderList() {
   const shown = visible();
-  const pool = filter.disputed ? disputedOnly : countriesOnly;
+  const pool = KINDS[filter.kind].list;
   const counted = shown.filter((c) => pool.includes(c)).length;
-  const noun = filter.disputed ? 'disputed' : 'countries';
+  const { noun } = KINDS[filter.kind];
   countryCount.textContent = counted === pool.length ? `${pool.length} ${noun}` : `${counted} of ${pool.length} ${noun}`;
   countryEmpty.hidden = shown.length > 0;
   countryList.replaceChildren(
@@ -304,7 +317,7 @@ function renderList() {
       // Flag disputed areas mixed into the countries view and name a
       // territory's country; otherwise show the region, unless a region is
       // already the filter.
-      const tag = c.of ?? (c.disputed && !filter.disputed ? 'disputed' : filter.region ? '' : c.region);
+      const tag = c.of ?? (c.disputed && filter.kind !== 'disputed' ? 'disputed' : filter.region ? '' : c.region);
       b.append(c.name, Object.assign(document.createElement('span'), { textContent: tag }));
       li.append(b);
       return li;
@@ -312,8 +325,8 @@ function renderList() {
   );
 }
 
-function setFilter(continent, region, disputed) {
-  Object.assign(filter, { continent, region, disputed });
+function setFilter(continent, region, kind) {
+  Object.assign(filter, { continent, region, kind });
   renderChips();
   renderList();
   countryList.scrollTop = 0;
@@ -500,10 +513,17 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 
 // ---------- views ----------
 
+const viewsNav = $('.views');
 function setView(next) {
+  // Explore's sidebar open and Learn's decks coming in: one fades in over the
+  // other, in place, rather than one sliding out and the other in.
+  if (next === 'learn' && view === 'explore' && !info.hidden) swapSide();
   view = next;
   document.body.classList.toggle('view-learn', next === 'learn');
   document.body.classList.toggle('view-explore', next === 'explore');
+  // The pill slides across to the view picked.
+  viewsNav.dataset.dir = next === 'learn' ? 'left' : 'right';
+  viewsNav.style.setProperty('--i', next === 'learn' ? 0 : 1);
   for (const a of document.querySelectorAll('.views a')) {
     a.setAttribute('aria-current', String(a.id === `${next}-link` ? 'page' : false));
   }

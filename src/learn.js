@@ -4,6 +4,7 @@ import { progress, createSession, plan, modeOf, exactAt, SKILLS, MAX, BARS, LEVE
 import { createMatcher } from './match.js';
 import { geoOrthographic, geoPath, geoGraticule10 } from 'd3-geo';
 import { mix, isHex } from './color.js';
+import { swapSide } from './motion.js';
 
 // Learn mode, the heart of the app. The home screen picks what to learn:
 // decks (any of the six continents, or Earth, the whole world, on its own:
@@ -118,8 +119,13 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     return t;
   }
 
-  function bar(t) {
+  function bar(t, into = null) {
     const pct = (n) => `${t.total ? (100 * n) / t.total : 0}%`;
+    // Updated in place, so the segments ease to their new widths.
+    if (into) {
+      [5, 4, 3, 2, 1].forEach((l, i) => (into.children[i].style.width = pct(t.by[l])));
+      return into;
+    }
     return el(
       'span',
       { className: 'bar-stack', ariaHidden: 'true' },
@@ -235,25 +241,38 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     settings.set('decks', keys);
   }
 
+  // Each tile is made once and then updated in place, so picking one, or
+  // progress, eases its border and bar rather than redrawing it.
+  const tiles = new Map();
   function deckTile(key, { sub, icon, art, className = '' } = {}) {
     const names = namesOf(key);
     const on = picked().includes(key);
     const t = tally(names, skills(), scopeOfKey(key));
-    const b = el(
-      'button',
-      { className: `deck ${className}${t.total && t.mastered === t.total ? ' done' : ''}`.trim(), type: 'button' },
-      // The percentage beside the title, so the count below has the room.
-      el(
-        'span',
-        { className: 'deck-head' },
-        el('span', { className: 'deck-title' }, icon, titleOf(key)),
-        t.total ? el('b', { className: 'deck-pct' }, `${t.pct}%`) : null,
-      ),
-      el('span', { className: 'deck-meta' }, names.length ? `${names.length} ${noun(names.length)}` : (sub ?? 'empty')),
-      bar(t),
-    );
-    if (art) b.prepend(art);
-    b.dataset.deck = key;
+    let b = tiles.get(key);
+    if (!b) {
+      b = el(
+        'button',
+        { type: 'button' },
+        // The percentage beside the title, so the count below has the room.
+        el(
+          'span',
+          { className: 'deck-head' },
+          el('span', { className: 'deck-title' }, icon, titleOf(key)),
+          el('b', { className: 'deck-pct' }),
+        ),
+        el('span', { className: 'deck-meta' }),
+        bar(t),
+      );
+      if (art) b.prepend(art);
+      b.dataset.deck = key;
+      tiles.set(key, b);
+    }
+    b.className = `deck ${className}${t.total && t.mastered === t.total ? ' done' : ''}`.trim();
+    const pct = b.querySelector('.deck-pct');
+    pct.hidden = !t.total;
+    pct.textContent = `${t.pct}%`;
+    b.querySelector('.deck-meta').textContent = names.length ? `${names.length} ${noun(names.length)}` : (sub ?? 'empty');
+    bar(t, b.querySelector('.bar-stack'));
     b.setAttribute('aria-pressed', String(on));
     return b;
   }
@@ -269,24 +288,28 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     // Overall: places mastered, per skill (territories too, when they're in),
     // whether on their own continent or in the whole world.
     const countries = pool().map((pl) => pl.name);
-    $('#learn-overall').replaceChildren(
-      ...Object.entries(SKILLS).map(([skill, s]) => {
-        const t = tally(countries, [skill], 'any');
-        return el(
-          'span',
-          { className: `stat${sk.includes(skill) ? ' on' : ''}`, title: `${s.title}: ${noun()} mastered` },
-          el('b', {}, String(t.mastered), el('small', {}, ` / ${t.total}`)),
-          el('span', {}, s.title),
-          bar(t),
-        );
-      }),
-    );
+    const overall = $('#learn-overall');
+    Object.entries(SKILLS).forEach(([skill, s], i) => {
+      const t = tally(countries, [skill], 'any');
+      let stat = overall.children[i];
+      if (!stat) {
+        stat = el('span', {}, el('b', {}, '', el('small')), el('span', {}, s.title), bar(t));
+        overall.append(stat);
+      }
+      stat.className = `stat${sk.includes(skill) ? ' on' : ''}`;
+      stat.title = `${s.title}: ${noun()} mastered`;
+      stat.firstChild.firstChild.textContent = String(t.mastered);
+      stat.firstChild.lastChild.textContent = ` / ${t.total}`;
+      bar(t, stat.querySelector('.bar-stack'));
+    });
 
-    deckGrid.replaceChildren(
+    const tilesNow = [
       ...CONTINENTS.map((c) => deckTile(`c:${c}`)),
-      el('div', { className: 'deck-or', ariaHidden: 'true' }, el('span', {}, 'or')),
       deckTile('world', { className: 'earth', art: earthArt.canvas }),
-    );
+    ];
+    if (!deckGrid.children.length) {
+      deckGrid.append(...tilesNow.slice(0, -1), el('div', { className: 'deck-or', ariaHidden: 'true' }, el('span', {}, 'or')), tilesNow.at(-1));
+    }
     earthArt.start();
 
     $('#opt-territories').checked = settings.get('territories');
@@ -401,6 +424,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
       streak: 0,
     };
     q = null;
+    swapSide();
     home.hidden = true;
     card.hidden = false;
     end.hidden = true;
@@ -421,6 +445,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     swapping++;
     s = null;
     q = null;
+    if (!away) swapSide();
     card.hidden = true;
     prompt.hidden = true;
     placeAnswers(false);

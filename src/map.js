@@ -7,7 +7,7 @@ import {
   geoOrthographic,
 } from 'd3-geo';
 import { feature } from 'topojson-client';
-import { mix, rgba } from './color.js';
+import { mix, rgba, parseHex, toHex } from './color.js';
 import { fullName } from './names.js';
 import { createGlobeRenderer } from './globe.js';
 import { createFlatPaths } from './flat.js';
@@ -212,14 +212,106 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // (quiz.wrong).
   let quiz = null;
   let wrong = null;
-  // quiz's countries split by color, [[countries, color key]], and the same
-  // as one Path2D each for the flat map (built when first needed).
-  let quizGroups = [];
-  let quizPaths = null;
   const pickable = (c) => !quiz || (quiz.onPick !== undefined && quiz.only.has(c.name));
-  const landColor = () => (quiz ? colors.out : colors.accent);
   const tintKey = (c) => `tint${Math.round(5 * clamp(quiz.tint?.get(c.name) ?? 0, 0, 1))}`;
-  const dotColor = (c) => (!quiz ? colors.accent : quiz.only.has(c.name) ? colors[tintKey(c)] : colors.out);
+
+  // ---------- paint ----------
+
+  // Every color on the map eases from what it was to what it should be,
+  // never jumps: the land (the accent, or dimmed for a quiz) and each place
+  // that differs from it (tinted, hovered, selected, a wrong pick). A change
+  // halfway through a fade carries on from wherever the color had got to.
+  // A place whose color is null is the land's color, whatever that is now.
+  const PAINT_MS = 210;
+  const HOVER_MS = 70;
+  const paintTarget = (c) =>
+    c === selected
+      ? colors.selected
+      : c === wrong
+        ? colors.wrong
+        : c === hover
+          ? colors.hover
+          : quiz?.only.has(c.name)
+            ? colors[tintKey(c)]
+            : null;
+  const landTarget = () => (quiz ? colors.out : colors.accent);
+  const isLit = (color) => color === colors.selected || color === colors.wrong || color === colors.hover;
+  // Fades: { from, to, t0, ms } (from and to as hex, or null for the land).
+  let landFade = null;
+  const paint = new Map(); // country → fade, for every place not plain land
+  let painting = false; // some fade is still running
+  // This frame's colors, from paintFrame().
+  let land = '#000000';
+  let paintGroups = []; // [[countries, color]], lit places last
+  const paintOf = new Map(); // country → color, for the dots
+  const flatGroupPaths = new Map(); // a group's countries as one Path2D (flat map)
+
+  const mixHex = (a, b, t) => {
+    if (t <= 0 || a === b) return a;
+    if (t >= 1) return b;
+    const ca = parseHex(a);
+    const cb = parseHex(b);
+    return toHex(ca.map((v, i) => v + (cb[i] - v) * t));
+  };
+  const fadeAt = (f, now) => (f.ms ? easeInOut(clamp((now - f.t0) / f.ms, 0, 1)) : 1);
+  const fadeColor = (f, now) => mixHex(f.from ?? land, f.to ?? land, fadeAt(f, now));
+  // How far a lit place's dot has grown (0 to 1), fading with its color.
+  const growOf = (f, now) => f.grow0 + (f.grow1 - f.grow0) * fadeAt(f, now);
+
+  function paintFrame(now = performance.now()) {
+    painting = false;
+    const lt = landTarget();
+    if (!landFade) landFade = { from: lt, to: lt, t0: now, ms: 0 };
+    if (landFade.to !== lt) landFade = { from: fadeColor(landFade, now), to: lt, t0: now, ms: reducedMotion ? 0 : PAINT_MS };
+    land = mixHex(landFade.from, landFade.to, fadeAt(landFade, now));
+    if (fadeAt(landFade, now) < 1) painting = true;
+
+    const groups = new Map();
+    const top = new Map();
+    paintOf.clear();
+    for (const c of countries) {
+      const target = paintTarget(c);
+      let f = paint.get(c);
+      if (!f) {
+        if (target === null) continue;
+        f = { from: null, to: null, t0: now, ms: 0, grow0: 0, grow1: 0 };
+        paint.set(c, f);
+      }
+      if (f.to !== target) {
+        const quick = isLit(target) ? target === colors.hover : f.to === colors.hover;
+        f.from = fadeColor(f, now);
+        f.grow0 = growOf(f, now);
+        f.grow1 = isLit(target) ? 1 : 0;
+        f.to = target;
+        f.t0 = now;
+        f.ms = reducedMotion ? 0 : quick ? HOVER_MS : PAINT_MS;
+      }
+      const done = fadeAt(f, now) >= 1;
+      if (done && target === null) {
+        paint.delete(c);
+        continue;
+      }
+      if (!done) painting = true;
+      const color = done ? target : fadeColor(f, now);
+      paintOf.set(c, color);
+      const into = isLit(target) || isLit(f.from) ? top : groups;
+      if (!into.has(color)) into.set(color, []);
+      into.get(color).push(c);
+    }
+    paintGroups = [...groups, ...top].map(([color, cs]) => [cs, color]);
+  }
+  // A group's countries as one path, for the flat map at world scale.
+  function flatGroupPath(cs) {
+    if (cs.length === 1) return flatPathFor(cs[0]);
+    const key = cs.map((c) => c.index).join(',');
+    let path = flatGroupPaths.get(key);
+    if (!path) {
+      if (flatGroupPaths.size > 48) flatGroupPaths.clear();
+      path = cs.reduce((p, c) => (p.addPath(flatPathFor(c)), p), new Path2D());
+      flatGroupPaths.set(key, path);
+    }
+    return path;
+  }
 
   // Province lines and capitals per place (admin.json), once loaded.
   let admin = null;
@@ -344,9 +436,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = BG;
     ctx.fillRect(0, 0, w, h);
+    paintFrame();
     if (morph) renderMorph();
     else if (mode === 'globe') renderGlobe();
     else renderFlat();
+    // A color still fading needs the next frame too.
+    if (painting) {
+      needsRender = true;
+      schedule();
+    }
   }
 
   function renderGlobe() {
@@ -374,29 +472,24 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.beginPath();
     if (dt) for (const t of dt) t.fillLand(ctx);
     else globeRenderer.fillLand(ctx);
-    ctx.fillStyle = landColor();
+    ctx.fillStyle = land;
     ctx.fill();
 
-    for (const [cs, key] of quizGroups) {
+    for (const [cs, color] of paintGroups) {
       ctx.beginPath();
       for (const c of cs) fillShape(c);
-      ctx.fillStyle = colors[key];
+      ctx.fillStyle = color;
       ctx.fill();
     }
 
-    for (const [c, fill] of highlights()) {
-      ctx.beginPath();
-      fillShape(c);
-      ctx.fillStyle = fill;
-      ctx.fill();
-    }
-
-    const rv = revealState();
-    const rvLines = rv && revealLines(rv);
-    if (rvLines?.length && !quiz) {
+    const rvs = revealsNow();
+    for (const rv of rvs) {
+      const rvLines = revealLines(rv);
+      if (!rvLines.length) continue;
       // Clipped to the country, so lines that run on into a disputed area or
       // a little past the coast don't show.
       ctx.save();
+      ctx.globalAlpha = rv.alpha;
       ctx.beginPath();
       fillShape(rv.c);
       ctx.clip();
@@ -435,7 +528,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.stroke();
 
     drawDots(visibleDots());
-    if (rv && !quiz) drawCapitals(rv, capitalSpots(rv));
+    for (const rv of rvs) drawCapitals(rv, capitalSpots(rv));
   }
 
   function renderFlat() {
@@ -444,14 +537,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // Before the first resize the canvas has no size, and W = 0 would make the
     // tiling loops below spin forever.
     if (!(W > 0)) return;
-    const lit = highlights();
-    const { land, borders, disputed, hatch } = flatGeometry();
-    const rv = revealState();
-    const rvLines = rv && revealLines(rv);
+    const { land: landPath, borders, disputed, hatch } = flatGeometry();
     // Lines of a country across the antimeridian (Russia, Fiji) may be
     // unwrapped onto the other side of the world from its shape, so they are
     // also tried one world over in both directions.
-    const shifts = rv && rv.c.bounds[0][0] > rv.c.bounds[1][0] ? [-1, 0, 1] : [0];
+    const rvs = revealsNow();
+    const rvDraw = rvs
+      .map((rv) => ({ rv, rvLines: revealLines(rv), shifts: rv.c.bounds[0][0] > rv.c.bounds[1][0] ? [-1, 0, 1] : [0] }))
+      .filter((d) => d.rvLines.length);
 
     // Draw one copy of the world per period that intersects the viewport.
     // Shapes crossing the antimeridian spill up to ~20° past a copy's edge, so
@@ -495,7 +588,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         }
       };
 
-      ctx.fillStyle = landColor();
+      ctx.fillStyle = land;
       if (dt) {
         for (const t of dt) {
           tileSpace(t);
@@ -503,33 +596,22 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         }
       } else {
         copySpace();
-        ctx.fill(land);
+        ctx.fill(landPath);
       }
 
-      if (dt) {
-        for (const [cs, key] of quizGroups) {
-          ctx.fillStyle = colors[key];
-          for (const c of cs) fillShape(c);
+      for (const [cs, color] of paintGroups) {
+        ctx.fillStyle = color;
+        if (dt) for (const c of cs) fillShape(c);
+        else {
+          copySpace();
+          ctx.fill(flatGroupPath(cs));
         }
-      } else if (quizGroups.length) {
-        quizPaths ??= quizGroups.map(([cs, key]) => [
-          cs.reduce((path, c) => (path.addPath(flatPathFor(c)), path), new Path2D()),
-          key,
-        ]);
-        for (const [path, key] of quizPaths) {
-          ctx.fillStyle = colors[key];
-          ctx.fill(path);
-        }
-      }
-
-      for (const [c, fill] of lit) {
-        ctx.fillStyle = fill;
-        fillShape(c);
       }
 
       // Province lines are traced in CSS pixels, computed in double precision.
-      if (rvLines?.length && !quiz) {
+      for (const { rv, rvLines, shifts } of rvDraw) {
         ctx.save();
+        ctx.globalAlpha = rv.alpha;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clip(onScreen((t) => t.shape(rv.c.index), dt ? null : flatPathFor(rv.c)));
         ctx.beginPath();
@@ -577,7 +659,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawDots(visibleDots());
-    if (rv && !quiz) drawCapitals(rv, capitalSpots(rv));
+    for (const rv of rvs) drawCapitals(rv, capitalSpots(rv));
   }
 
   // ---------- provinces and capital ----------
@@ -665,6 +747,21 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     reveal.elapsed = reducedMotion ? Infinity : performance.now() - reveal.t0;
     return reveal;
   }
+  // Every reveal to draw this frame, each with its opacity: the selected
+  // place's (not during a quiz), and the one before it while it fades out.
+  const REVEAL_OUT_MS = 320;
+  let leaving = null; // { rv, t0 }
+  function revealsNow() {
+    const out = [];
+    if (leaving) {
+      const a = 1 - easeInOut(clamp((performance.now() - leaving.t0) / REVEAL_OUT_MS, 0, 1));
+      if (a <= 0 || reducedMotion) leaving = null;
+      else out.push(Object.assign(leaving.rv, { alpha: a }));
+    }
+    const rv = !quiz && revealState();
+    if (rv) out.push(Object.assign(rv, { alpha: 1 }));
+    return out;
+  }
 
   // Projects vertex i of a line onto the globe, or null if it's round the back.
   function globePoint(r) {
@@ -738,6 +835,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const r = STAR_R * easeOutBack(t);
     const fade = clamp((rv.elapsed - STAR_MS * 0.4) / 300, 0, 1);
     ctx.lineJoin = 'round';
+    ctx.globalAlpha = rv.alpha;
     for (const [cap, x, y] of spots) {
       ctx.beginPath();
       for (let k = 0; k < 10; k++) {
@@ -754,7 +852,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
       if (fade <= 0) continue;
       ctx.save();
-      ctx.globalAlpha = fade;
+      ctx.globalAlpha = fade * rv.alpha;
       ctx.font = labelFont;
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 3;
@@ -765,6 +863,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       ctx.fillText(cap.name, tx, y);
       ctx.restore();
     }
+    ctx.globalAlpha = 1;
   }
 
   // ---------- dots for tiny shapes ----------
@@ -805,19 +904,23 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.lineWidth = 1.5 * scale;
     ctx.strokeStyle = BG;
     for (const [c, x, y] of dots) {
-      const lit =
-        c === selected ? colors.selected : c === wrong ? colors.wrong : c === hover ? colors.hover : null;
+      const lit = c === selected ? colors.selected : c === wrong ? colors.wrong : null;
+      // Lit, a dot grows by a pixel as its color fades in.
+      const f = paint.get(c);
+      const grow = f ? growOf(f, performance.now()) : 0;
       ctx.beginPath();
-      ctx.arc(x, y, (lit ? DOT_R + 1 : DOT_R) * scale, 0, 2 * Math.PI);
-      ctx.fillStyle = lit ?? dotColor(c);
+      ctx.arc(x, y, (DOT_R + grow) * scale, 0, 2 * Math.PI);
+      ctx.fillStyle = paintOf.get(c) ?? land;
       ctx.fill();
       ctx.stroke();
-      if (quiz && (c === selected || c === wrong)) {
+      if (quiz && lit && grow > 0) {
         ctx.beginPath();
         ctx.arc(x, y, (DOT_R + 6) * scale, 0, 2 * Math.PI);
         ctx.strokeStyle = lit;
         ctx.lineWidth = 2 * scale;
+        ctx.globalAlpha = grow;
         ctx.stroke();
+        ctx.globalAlpha = 1;
         ctx.lineWidth = 1.5 * scale;
         ctx.strokeStyle = BG;
       }
@@ -836,14 +939,6 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }
     }
     return best;
-  }
-
-  function highlights() {
-    const out = [];
-    if (hover && hover !== selected && hover !== wrong) out.push([hover, colors.hover]);
-    if (wrong) out.push([wrong, colors.wrong]);
-    if (selected) out.push([selected, colors.selected]);
-    return out;
   }
 
   function frame(now) {
@@ -876,7 +971,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       reveal = prepareReveal(reveal.c);
       reveal.t0 = now;
     }
-    if (reveal?.t0 != null && !reducedMotion && now - reveal.t0 < reveal.end) {
+    if (leaving || (reveal?.t0 != null && !reducedMotion && now - reveal.t0 < reveal.end)) {
       needsRender = active = true;
     }
     if (inertia) {
@@ -1226,7 +1321,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       ctx.fill();
     };
 
-    fill((k) => m.fillLand(ctx, k), landColor());
+    fill((k) => m.fillLand(ctx, k), land);
 
     // The flat map leaves Antarctica out: it fades as soon as the globe
     // starts to open, before Mercator stretches it.
@@ -1239,16 +1334,17 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       ctx.globalAlpha = 1;
     }
 
-    for (const [cs, key] of quizGroups) {
+    for (const [cs, color] of paintGroups) {
       fill((k) => {
         for (const c of cs) m.fillCountry(ctx, c.index, k);
-      }, colors[key]);
+      }, color);
     }
-    for (const [c, color] of highlights()) fill((k) => m.fillCountry(ctx, c.index, k), color);
 
-    const rv = revealState();
-    if (rv?.lines.length && !quiz) {
+    const rvs = revealsNow();
+    for (const rv of rvs) {
+      if (!rv.lines.length) continue;
       ctx.save();
+      ctx.globalAlpha = rv.alpha;
       ctx.beginPath();
       for (let k = -copies; k <= copies; k++) m.fillCountry(ctx, rv.c.index, k);
       ctx.clip();
@@ -1300,7 +1396,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     }
     drawDots(dots, morph.intro ? fold : 1);
 
-    if (rv && !quiz) {
+    for (const rv of rvs) {
       const spots = [];
       for (const cap of rv.capitals) {
         for (let k = -copies; k <= copies; k++) {
@@ -1364,7 +1460,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // Picking the place that's already selected keeps its lines and star as
     // they are rather than drawing them again. Otherwise the reveal is
     // prepared on the frame it starts, when the data is sure to be in.
-    if (c !== selected) reveal = c ? { c, t0: null } : null;
+    if (c !== selected) {
+      // The old place's lines and star fade out rather than vanish.
+      if (reveal?.t0 != null && !quiz && !reducedMotion) {
+        revealState();
+        leaving = { rv: reveal, t0: performance.now() };
+      }
+      reveal = c ? { c, t0: null } : null;
+    }
     selected = c;
     onSelect?.(c?.name ?? null, !!c?.disputed, c?.of);
     if (c && focus) flyTo(c);
@@ -1607,17 +1710,6 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     setQuiz(q) {
       quiz = q;
       wrong = (q?.wrong && countries.find((x) => x.name === q.wrong)) || null;
-      const groups = new Map();
-      if (q) {
-        for (const c of countries) {
-          if (!q.only.has(c.name)) continue;
-          const key = tintKey(c);
-          if (!groups.has(key)) groups.set(key, []);
-          groups.get(key).push(c);
-        }
-      }
-      quizGroups = [...groups].map(([key, cs]) => [cs, key]).sort((a, b) => a[1].localeCompare(b[1]));
-      quizPaths = null;
       if (hover && !pickable(hover)) hover = null;
       invalidate();
     },

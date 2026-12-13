@@ -66,7 +66,13 @@ button:focus-visible, input:focus-visible {
   padding-left: max(var(--pad), env(safe-area-inset-left));
   padding-right: max(var(--pad), env(safe-area-inset-right));
   pointer-events: none;
-  transition: left var(--dur) var(--ease);
+}
+/* With a panel docked on the left, the wordmark and the view switch move over
+   beside it. They move by transform, as the panel does, in step and over the
+   same distance, so the two never overlap even when the page is busy. */
+.top > .wordmark {
+  translate: var(--shift, 0px) 0;
+  transition: translate var(--dur) var(--ease);
 }
 .bar > * { pointer-events: auto; }
 
@@ -234,6 +240,7 @@ a:focus-visible {
   position: fixed;
   left: 0;
   top: 0;
+  transition: opacity 120ms var(--ease), display 120ms allow-discrete;
   padding: 3px 7px;
   font-size: 12px;
   background: var(--bg);
@@ -245,6 +252,10 @@ a:focus-visible {
 }
 .hover-label span {
   color: var(--muted);
+}
+.hover-label[hidden] { display: none; opacity: 0; }
+@starting-style {
+  .hover-label:not([hidden]) { opacity: 0; }
 }
 
 /* settings */
@@ -414,6 +425,10 @@ a:focus-visible {
 .country-list button.disputed span {
   font-style: italic;
 }
+/* Territories: dotted, a country's piece held from elsewhere. */
+.chip.territories {
+  border-style: dotted;
+}
 
 .country-list {
   list-style: none;
@@ -459,7 +474,10 @@ a:focus-visible {
 /* ---------- views: Learn and Explore ---------- */
 
 .views {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 2px;
   margin-right: auto;
   margin-left: 6px;
@@ -470,25 +488,60 @@ a:focus-visible {
   backdrop-filter: blur(6px);
 }
 .views a {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   height: 30px;
   padding: 0 14px;
   border-radius: 999px;
   font: 500 13px var(--font);
   color: var(--muted);
   text-decoration: none;
-  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  /* In step with the pill arriving under it. */
+  transition: color 360ms var(--ease) 60ms;
 }
 .views a:hover { color: var(--fg); }
-.views a[aria-current="page"] {
-  color: var(--bg);
+.views a[aria-current="page"] { color: var(--bg); }
+/* The pill under the current view (--i, set by main.js: 0 Learn, 1 Explore).
+   It stretches across: the edge in front shoots ahead to the other view, the
+   edge behind follows a beat later and springs into place, so it reads as
+   one blob pulling itself over. The links are the same width, so it is too. */
+.views::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: calc(3px + var(--i, 0) * (50% - 2px));
+  right: calc(3px + (1 - var(--i, 0)) * (50% - 2px));
+  border-radius: 999px;
   background: var(--accent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 30%, transparent);
+  --lead: 320ms cubic-bezier(0.65, 0, 0.35, 1);
+  --trail: 420ms 110ms cubic-bezier(0.34, 1.45, 0.64, 1);
+  transition: left var(--trail), right var(--lead);
 }
-/* Explore's tools aren't Learn's. */
-.view-learn #countries-btn { display: none; }
-.view-learn .info { display: none; }
-.learning .views, .learning .actions { visibility: hidden; }
+.views[data-dir="left"]::before { transition: left var(--lead), right var(--trail); }
+/* Explore's tools aren't Learn's: they fade away, and back. */
+#countries-btn {
+  transition: color var(--dur-fast) var(--ease), opacity var(--dur) var(--ease), display var(--dur) allow-discrete;
+}
+.view-learn #countries-btn { display: none; opacity: 0; }
+@starting-style {
+  .view-explore #countries-btn { opacity: 0; }
+}
+/* During a quiz the top bar steps back. */
+.actions {
+  transition: opacity var(--dur) var(--ease), visibility var(--dur) allow-discrete;
+}
+.views {
+  translate: var(--shift, 0px) 0;
+  transition:
+    translate var(--dur) var(--ease),
+    opacity var(--dur) var(--ease),
+    visibility var(--dur) allow-discrete;
+}
+.learning .views, .learning .actions { opacity: 0; visibility: hidden; }
 
 /* ---------- the dock: Learn's home screen and its cards ---------- */
 
@@ -518,11 +571,28 @@ a:focus-visible {
 .dock > * { flex-shrink: 0; }
 .dock[hidden] {
   display: none;
-  opacity: 0;
-  transform: translateX(-12px);
+  transform: translateX(-100%);
 }
 @starting-style {
-  .dock:not([hidden]) { opacity: 0; transform: translateX(-12px); }
+  .dock:not([hidden]) { transform: translateX(-100%); }
+}
+/* One left panel replacing another in the same spot (motion.js): the new one
+   fades in on top, the old one stays still underneath until it's covered,
+   then goes. */
+.side-swap :is(.dock, .info):not([hidden]) {
+  z-index: 6;
+  transition:
+    opacity var(--dur) var(--ease),
+    display var(--dur) allow-discrete;
+}
+.side-swap :is(.dock, .info)[hidden] {
+  z-index: 4;
+  opacity: 1;
+  transform: none;
+  transition: display var(--dur) allow-discrete;
+}
+@starting-style {
+  .side-swap :is(.dock, .info):not([hidden]) { opacity: 0; transform: none; }
 }
 
 .learn-head {
@@ -620,6 +690,7 @@ a:focus-visible {
 }
 .deck {
   position: relative;
+  /* Picked or not: border, fill and ring all ease. */
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -631,9 +702,12 @@ a:focus-visible {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--bg);
+  box-shadow: inset 0 0 0 1px transparent;
   transition:
     border-color var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
 .deck:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
@@ -713,6 +787,18 @@ a:focus-visible {
   list-style: none;
 }
 .options summary::-webkit-details-marker { display: none; }
+/* Opens and closes by easing its height (where the browser can). */
+.options { interpolate-size: allow-keywords; }
+.options::details-content {
+  block-size: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    block-size var(--dur) var(--ease),
+    opacity var(--dur) var(--ease),
+    content-visibility var(--dur) allow-discrete;
+}
+.options[open]::details-content { block-size: auto; opacity: 1; }
 .chevron {
   display: block;
   width: 16px;
@@ -1082,7 +1168,9 @@ kbd {
   gap: 8px;
   margin-top: 18px;
 }
-.card-actions .skip { min-height: 44px; margin-right: auto; }
+.card-actions .skip { min-height: 44px; margin-right: auto; animation: fade-in 260ms ease-out both; }
+.card-actions #card-next { animation: fade-in 260ms ease-out both; }
+.card-body .sub { animation: fade-in 260ms ease-out both; }
 .card-actions #card-next { margin-left: auto; min-width: 120px; }
 .card-body[data-state="ask"] #card-next,
 .card-body:not([data-state="ask"]) .skip { display: none; }
@@ -1156,9 +1244,9 @@ kbd {
     padding: 14px max(var(--pad), env(safe-area-inset-right)) max(var(--pad), env(safe-area-inset-bottom))
       max(var(--pad), env(safe-area-inset-left));
   }
-  .dock[hidden] { transform: translateY(24px); }
+  .dock[hidden] { transform: translateY(calc(100% + 24px)); }
   @starting-style {
-    .dock:not([hidden]) { transform: translateY(24px); }
+    .dock:not([hidden]) { transform: translateY(calc(100% + 24px)); }
   }
   .learn-head { margin-bottom: 12px; }
   .learn-head h1 { display: none; }
@@ -1168,8 +1256,11 @@ kbd {
   .card-end h2 { font-size: 24px; }
   .choices.flags button { height: 92px; }
   .choices.flags img { height: 44px; }
-  .learning .toggle { display: none; }
-  .view-learn .toggle { display: none; }
+  .toggle { transition: opacity var(--dur) var(--ease), display var(--dur) allow-discrete; }
+  .learning .toggle, .view-learn .toggle { display: none; opacity: 0; }
+  @starting-style {
+    .view-explore:not(.learning) .toggle { opacity: 0; }
+  }
 }
 
 /* Wide screens: the sidebar docks to the left edge, top to bottom, and the
@@ -1190,8 +1281,13 @@ kbd {
   }
   .info .panel-head { min-height: 44px; margin-bottom: 10px; }
   /* The map itself stays full size and eases its center over (map.js). */
-  body:has(.info:not([hidden])) .bar,
-  .view-learn .bar { left: var(--side); }
+  body:has(.info:not([hidden])),
+  body.view-learn { --shift: var(--side); }
+  /* Docked, the sidebar slides exactly its own width, as far as the bar. */
+  .info[hidden] { transform: translateX(-100%); }
+  @starting-style {
+    .info:not([hidden]) { transform: translateX(-100%); }
+  }
 }
 
 /* phones */
@@ -1270,7 +1366,8 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #map, .bar, .panel, .info, .scrim, .dock, .actions, .toggle, .meter i, .bar-stack i { transition: none; }
+  #map, .wordmark, .panel, .info, .scrim, .dock, .actions, .views, .views::before, #countries-btn, .toggle, .prompt,
+  .hover-label, .options::details-content, .meter i, .bar-stack i { transition: none !important; }
 }
 
 /* ---------- the map prompt: what to find, over the map ---------- */
@@ -1294,9 +1391,18 @@ kbd {
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 12px 34px rgb(0 0 0 / 0.4);
-  transition: border-color 300ms ease-out, box-shadow 300ms ease-out;
+  transition:
+    border-color 300ms ease-out,
+    box-shadow 300ms ease-out,
+    opacity var(--dur) var(--ease),
+    translate var(--dur) var(--ease),
+    display var(--dur) allow-discrete;
 }
-.prompt[hidden] { display: none; }
+/* Drops in from just above, and lifts away. */
+.prompt[hidden] { display: none; opacity: 0; translate: 0 -10px; }
+@starting-style {
+  .prompt:not([hidden]) { opacity: 0; translate: 0 -10px; }
+}
 .prompt[data-state="right"] {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), 0 12px 34px rgb(0 0 0 / 0.4);
