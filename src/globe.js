@@ -93,19 +93,29 @@ export function makeDrawer(E, N, D, A) {
   }
 
   // Draws one closed ring as a subpath. Returns its winding number around the
-  // globe center, or null if the ring is entirely on the far side. Without
-  // `winding` it returns 0 and only reads A for points on the far side, so
-  // callers that don't need it (detail.js) can skip the atan2 for the rest.
+  // globe center, or null if the ring is entirely on the far side. A is only
+  // ever filled in for points on the far side (see rotate()): a ring wholly
+  // in front returns 0, since its winding never adds a rim circle (see
+  // polygon()), and one that crosses the horizon gets the angles of its front
+  // points worked out here. So the atan2 is paid only near the horizon.
+  // Without `winding` it always returns 0.
   function ring(ctx, idx, winding = true) {
     const m = idx.length;
     let visible = false;
+    let behind = false;
     for (let k = 0; k < m; k++) {
-      if (D[idx[k]] > 0) {
-        visible = true;
-        break;
-      }
+      if (D[idx[k]] > 0) visible = true;
+      else behind = true;
+      if (visible && behind) break;
     }
     if (!visible) return null;
+    if (!behind) winding = false;
+    else if (winding) {
+      for (let k = 0; k < m; k++) {
+        const i = idx[k];
+        if (D[i] > 0) A[i] = Math.atan2(-N[i], E[i]);
+      }
+    }
 
     let total = 0;
     let p = idx[0];
@@ -210,6 +220,111 @@ export function makeDrawer(E, N, D, A) {
   };
 }
 
+// Rotates unit vectors X, Y, Z (indices from..to) into view space for a globe
+// centered on [lon, lat] (degrees): E east, N north, D depth (> 0 in front).
+// A, the screen angle round the center, is only needed for points round the
+// back (see makeDrawer), so only they pay for the atan2.
+export function rotate(X, Y, Z, E, N, D, A, from, to, centerLon, centerLat) {
+  const l = centerLon * RAD;
+  const p = centerLat * RAD;
+  const sl = Math.sin(l);
+  const cl = Math.cos(l);
+  const sp = Math.sin(p);
+  const cp = Math.cos(p);
+  const nx = -sp * cl;
+  const ny = -sp * sl;
+  const dx = cp * cl;
+  const dy = cp * sl;
+  for (let i = from; i < to; i++) {
+    const x0 = X[i];
+    const y0 = Y[i];
+    const z0 = Z[i];
+    const e = -sl * x0 + cl * y0;
+    const nn = nx * x0 + ny * y0 + cp * z0;
+    const d = dx * x0 + dy * y0 + sp * z0;
+    E[i] = e;
+    N[i] = nn;
+    D[i] = d;
+    if (d <= 0) A[i] = Math.atan2(-nn, e);
+  }
+}
+
+// Every ring of a GeoJSON Polygon / MultiPolygon (or a Feature or
+// FeatureCollection of them), as polygons of [lon, lat] rings.
+function polygonsOfGeo(geo) {
+  if (geo.type === 'FeatureCollection') return geo.features.flatMap((f) => polygonsOfGeo(f));
+  const g = geo.geometry ?? geo;
+  if (g.type === 'Polygon') return [g.coordinates];
+  if (g.type === 'MultiPolygon') return g.coordinates;
+  if (g.type === 'GeometryCollection') return g.geometries.flatMap((x) => polygonsOfGeo(x));
+  return [];
+}
+
+// A small globe of just the land and a graticule, for decoration (Learn's
+// Earth tile). Vertices closer together than `tol` degrees are dropped: it
+// is drawn a few hundred pixels across, so the full data would be wasted.
+export function createLandGlobe(geo, tol = 0.35) {
+  const polys = polygonsOfGeo(geo).map((poly) =>
+    poly
+      .map((ring) => {
+        const out = [ring[0]];
+        let [lx, ly] = ring[0];
+        for (let i = 1; i < ring.length - 1; i++) {
+          const [x, y] = ring[i];
+          const dx = (x - lx) * Math.cos(y * RAD);
+          const dy = y - ly;
+          if (dx * dx + dy * dy < tol * tol) continue;
+          out.push(ring[i]);
+          lx = x;
+          ly = y;
+        }
+        out.push(ring[ring.length - 1]);
+        return out;
+      })
+      .filter((r) => r.length >= 4),
+  ).filter((p) => p.length);
+  const lines = graticuleLines(10, 5);
+  let n = 0;
+  for (const p of polys) for (const r of p) n += r.length;
+  for (const l of lines) n += l.length;
+  const X = new Float64Array(n);
+  const Y = new Float64Array(n);
+  const Z = new Float64Array(n);
+  let o = 0;
+  const indices = (pts) => {
+    const idx = new Int32Array(pts.length);
+    pts.forEach(([lon, lat], k) => {
+      const l = lon * RAD;
+      const p = lat * RAD;
+      const cp = Math.cos(p);
+      X[o] = cp * Math.cos(l);
+      Y[o] = cp * Math.sin(l);
+      Z[o] = Math.sin(p);
+      idx[k] = o++;
+    });
+    return idx;
+  };
+  const land = polys.map((p) => p.map(indices));
+  const grid = lines.map(indices);
+  const E = new Float64Array(n);
+  const N = new Float64Array(n);
+  const D = new Float64Array(n);
+  const A = new Float64Array(n);
+  const draw = makeDrawer(E, N, D, A);
+  return {
+    project(centerLon, centerLat, radius, x, y) {
+      draw.view(x, y, radius);
+      rotate(X, Y, Z, E, N, D, A, 0, n, centerLon, centerLat);
+    },
+    fillLand(ctx) {
+      for (const p of land) draw.polygon(ctx, p);
+    },
+    strokeGraticule(ctx) {
+      for (const l of grid) draw.line(ctx, l);
+    },
+  };
+}
+
 export function createGlobeRenderer(topo) {
   const topoArcs = decodeArcs(topo);
   const extra = graticuleLines();
@@ -302,28 +417,9 @@ export function createGlobeRenderer(topo) {
   // when detail tiles are drawn instead.
   function project(centerLon, centerLat, radius, x, y, shapes = true) {
     draw.view(x, y, radius);
-    const l = centerLon * RAD;
-    const p = centerLat * RAD;
-    const sl = Math.sin(l);
-    const cl = Math.cos(l);
-    const sp = Math.sin(p);
-    const cp = Math.cos(p);
-    const nx = -sp * cl;
-    const ny = -sp * sl;
-    const dx = cp * cl;
-    const dy = cp * sl;
-    for (let i = shapes ? 0 : extrasFrom; i < n; i++) {
-      const x0 = X[i];
-      const y0 = Y[i];
-      const z0 = Z[i];
-      const e = -sl * x0 + cl * y0;
-      const nn = nx * x0 + ny * y0 + cp * z0;
-      E[i] = e;
-      N[i] = nn;
-      D[i] = dx * x0 + dy * y0 + sp * z0;
-      A[i] = Math.atan2(-nn, e);
-    }
+    rotate(X, Y, Z, E, N, D, A, shapes ? 0 : extrasFrom, n, centerLon, centerLat);
   }
+
 
   return {
     project,

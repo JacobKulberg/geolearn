@@ -37,6 +37,9 @@ button {
   cursor: pointer;
 }
 
+/* No double-tap zoom delay on anything tappable. */
+button, a, input, summary, label { touch-action: manipulation; }
+
 button:focus-visible, input:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 3px;
@@ -106,7 +109,8 @@ a:focus-visible {
   min-height: 44px;
   padding: 0 2px;
 }
-.link:hover, .link[aria-expanded="true"] { color: var(--fg); }
+.link[aria-expanded="true"] { color: var(--fg); }
+@media (hover: hover) { .link:hover { color: var(--fg); } }
 
 .actions {
   display: flex;
@@ -357,6 +361,8 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
 }
+/* Only the list gives up height when the panel is short. */
+.countries > :not(.country-list) { flex-shrink: 0; }
 
 .count {
   font: 12px var(--mono);
@@ -406,7 +412,7 @@ a:focus-visible {
   font-variant-numeric: tabular-nums;
   opacity: 0.8;
 }
-.chip:hover { color: var(--fg); }
+@media (hover: hover) { .chip:hover { color: var(--fg); } }
 .chip[aria-pressed="true"] {
   color: var(--bg);
   background: var(--accent);
@@ -457,7 +463,7 @@ a:focus-visible {
   font: 11px var(--mono);
   color: var(--muted);
 }
-.country-list button:hover { background: var(--bg); }
+@media (hover: hover) { .country-list button:hover { background: var(--bg); } }
 .country-list button[aria-current="true"] {
   color: var(--accent);
   background: var(--bg);
@@ -484,8 +490,7 @@ a:focus-visible {
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg) 85%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
 }
 .views a {
   position: relative;
@@ -665,7 +670,7 @@ a:focus-visible {
   color: var(--muted);
   transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
-.seg button:hover { color: var(--fg); }
+@media (hover: hover) { .seg button:hover { color: var(--fg); } }
 .seg button[aria-checked="true"] {
   color: var(--fg);
   background: var(--surface);
@@ -710,7 +715,7 @@ a:focus-visible {
     opacity var(--dur-fast) var(--ease),
     transform var(--dur-fast) var(--ease);
 }
-.deck:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+@media (hover: hover) { .deck:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); } }
 .deck:active:not(:disabled) { transform: scale(0.98); }
 .deck[aria-pressed="true"] {
   border-color: var(--accent);
@@ -894,7 +899,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
   border-radius: 8px;
   transition: background var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
 }
-.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 82%, white); }
+@media (hover: hover) { .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 82%, white); } }
 .primary:active:not(:disabled) { transform: scale(0.97); }
 .primary:disabled { opacity: 0.45; cursor: default; }
 .primary.big { min-height: 52px; font-size: 15px; border-radius: 10px; }
@@ -1054,7 +1059,7 @@ kbd {
     opacity 300ms ease-out,
     box-shadow 300ms ease-out;
 }
-.choices button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+@media (hover: hover) { .choices button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); } }
 .choices button:active:not(:disabled) { transform: scale(0.98); }
 .choices button:disabled { cursor: default; }
 .choices button.right {
@@ -1387,9 +1392,7 @@ kbd {
   padding: 12px 24px 14px;
   border: 1px solid var(--line);
   border-radius: 18px;
-  background: color-mix(in srgb, var(--surface) 84%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
   box-shadow: 0 12px 34px rgb(0 0 0 / 0.4);
   transition:
     border-color 300ms ease-out,
@@ -1614,3 +1617,130 @@ html.no-cursor, html.no-cursor * { cursor: none !important; }
 .deck.earth:hover .earth-art, .deck.earth[aria-pressed="true"] .earth-art { opacity: 1; }
 /* Picked, it rises a little further out. */
 .deck.earth[aria-pressed="true"] .earth-art { transform: translateY(-4px); }
+
+/* ---------- touch and narrow screens ---------- */
+
+/* Keyboard shortcuts mean nothing without a keyboard. */
+@media (hover: none) {
+  .choices:is(.names, .flags) kbd { display: none; }
+}
+
+/* The top bar's tools: words on wide screens, icons on phones. */
+.link .icon { display: none; }
+@media (max-width: 560px) {
+  .actions { gap: 2px; margin-right: -10px; }
+  .actions .link {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .actions .link .txt { display: none; }
+  .actions .link .icon {
+    display: block;
+    width: 22px;
+    height: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+  }
+  .views a { padding: 0 16px; }
+  /* 16px keeps iOS from zooming in on focus. */
+  .countries input[type="search"] { height: 44px; font-size: 16px; }
+
+  /* A place's details: the flag beside its name, so the sheet stays low
+     and the map above it shows the place. */
+  .info {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 14px;
+    align-content: start;
+    max-height: 50dvh;
+  }
+  .info > * { grid-column: 1 / -1; }
+  .info > .flag {
+    --flag-h: 56px;
+    grid-column: 1;
+    grid-row: span 2;
+    margin: 2px 0 0;
+  }
+  .info > .flag img { width: calc(var(--flag-h) * var(--r)); max-width: 36vw; }
+  .info > h2 { grid-column: 2; align-self: end; }
+  .info > .official { grid-column: 2; align-self: start; }
+  /* With no official name to go under it, the name sits level with the flag. */
+  .info:has(> .official[hidden]) > h2 { grid-row: span 2; align-self: center; }
+  .info .facts { margin-top: 12px; }
+}
+@media (max-width: 360px) {
+  .top > .wordmark { display: none; }
+}
+
+/* Narrow screens: Learn is a sheet over the bottom of the map (the map
+   centers itself in the room above it), and a card holds its question too. */
+@media (max-width: 719px) {
+  .learn { max-height: 56dvh; padding-top: 16px; }
+  .deck { min-height: 66px; padding: 10px 12px; }
+  .deck.earth { min-height: 124px; padding-bottom: 60px; }
+  .earth-art { height: 76px; }
+  .section-head { margin: 16px 0 8px; }
+  .options { margin-top: 12px; }
+
+  .card { max-height: 58dvh; padding-top: 6px; }
+  .card .panel-head { min-height: 40px; margin-bottom: 2px; }
+  .card .progress-row { margin: 0 0 12px; }
+  .card-top { margin-bottom: 4px; }
+
+  /* The question, in the card: no floating panel round it, and no label of
+     its own (the verdict line above says the same). */
+  .card .prompt {
+    position: static;
+    transform: none;
+    width: auto;
+    max-width: none;
+    z-index: auto;
+    align-items: stretch;
+    gap: 2px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    transition: none;
+  }
+  .card .prompt-label { display: none; }
+  .card .prompt-name { font-size: 26px; text-align: left; }
+  .card .prompt-flag { --flag-h: 100px; justify-content: flex-start; margin: 6px 0 2px; }
+  .card .prompt .choices { margin-top: 8px; }
+  .card .prompt :is(.choices.names, .choices.flags, .typed) { width: auto; margin-left: 0; margin-right: 0; }
+  .card .prompt .choices.flags button { height: 88px; }
+  .card .prompt .choices.flags img { height: 46px; }
+
+  /* Asking, only the question shows: the answer's flag and name come with
+     the answer, not as empty space held for them. */
+  .card-body[data-state="ask"] :is(#card-flag-box, #card-name) { display: none; }
+  /* Answered, the card says it: the prompt's own name and flag go. */
+  .card-body:not([data-state="ask"]) :is(.prompt-name, .prompt-flag) { display: none; }
+
+  /* The answer: its flag beside its name, then the facts. */
+  .card-body {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 14px;
+    align-content: start;
+  }
+  .card-body > * { grid-column: 1 / -1; }
+  .card-body > #card-flag-box {
+    --flag-h: 52px;
+    grid-column: 1;
+    grid-row: span 2;
+    margin: 12px 0 0;
+  }
+  .card-body > #card-flag-box img { width: calc(var(--flag-h) * var(--r)); max-width: 34vw; }
+  .card-body > #card-name { grid-column: 2; align-self: end; margin-top: 12px; }
+  .card-body > #card-official { grid-column: 2; align-self: start; }
+  .card-body:has(> #card-official[hidden]) > #card-name { grid-row: span 2; align-self: center; margin-top: 12px; }
+  .card-body .facts { margin-top: 12px; }
+  .card-body .card-actions { margin-top: 10px; padding-top: 10px; }
+}

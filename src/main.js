@@ -413,6 +413,39 @@ const sideWidth = () => parseFloat(getComputedStyle(document.documentElement).ge
 const syncInset = (animate) => map.setInset(info.hidden && view !== 'learn' ? 0 : sideWidth(), { animate });
 docked.addEventListener('change', () => syncInset(false));
 
+// On narrow screens the decks, a quiz card and a place's details are sheets
+// over the bottom of the map, so the map centers itself in the room above
+// them, below the top bar. The sheets change height as their content does
+// (a card growing once answered), and the map eases along.
+const topBar = $('.bar.top');
+const sheets = [$('#learn'), $('#card'), info];
+const isSheet = (el) => (el === info ? phone.matches : !docked.matches);
+let insetYReady = false;
+function syncInsetY() {
+  const open = sheets.filter((el) => !el.hidden && isSheet(el));
+  const bottom = Math.round(Math.max(0, ...open.map((el) => el.offsetHeight)));
+  const top = bottom ? topBar.offsetHeight : 0;
+  map.setInsetY(top, bottom, { animate: insetYReady });
+}
+let insetYQueued = false;
+const queueInsetY = () => {
+  if (insetYQueued) return;
+  insetYQueued = true;
+  requestAnimationFrame(() => {
+    insetYQueued = false;
+    syncInsetY();
+    insetYReady = true;
+  });
+};
+const sheetSize = new ResizeObserver(queueInsetY);
+const sheetShown = new MutationObserver(queueInsetY);
+for (const el of sheets) {
+  sheetSize.observe(el);
+  sheetShown.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+}
+phone.addEventListener('change', queueInsetY);
+docked.addEventListener('change', queueInsetY);
+
 const ease = getComputedStyle(document.documentElement).getPropertyValue('--ease').trim() || 'ease-in-out';
 
 function showInfo(name) {

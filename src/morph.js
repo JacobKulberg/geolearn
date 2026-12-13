@@ -101,20 +101,28 @@ export function createMorphRenderer(topo) {
   const mid = new Float64Array(seqs.length);
   const LO = new Float64Array(seqs.length);
   const HI = new Float64Array(seqs.length);
+  // How far each sequence reaches north or south, as a latitude and as
+  // Mercator y (both radians), for culling what's off the screen.
+  const VLAT = new Float64Array(seqs.length);
+  const VMY = new Float64Array(seqs.length);
   const idx = [];
   let o = 0;
   seqs.forEach((pts, s) => {
     start[s] = o;
     let lo = Infinity;
     let hi = -Infinity;
+    let far = 0;
     for (const [lon, lat] of pts) {
       LON[o] = lon * RAD;
       LAT[o] = lat * RAD;
       MY[o] = mercY(lat * RAD);
       lo = Math.min(lo, lon);
       hi = Math.max(hi, lon);
+      far = Math.max(far, Math.abs(lat));
       o++;
     }
+    VLAT[s] = far * RAD;
+    VMY[s] = Math.abs(mercY(far * RAD));
     mid[s] = ((lo + hi) / 2) * RAD;
     LO[s] = lo * RAD;
     HI[s] = hi * RAD;
@@ -127,6 +135,12 @@ export function createMorphRenderer(topo) {
   const A = new Float64Array(n);
   const OUT = new Uint8Array(n);
   const draw = makeDrawer(E, N, D, A);
+  // A sequence projected already this frame (for the same copy) isn't
+  // projected again: a country is filled for its color, then again to clip
+  // its province lines or hatching to.
+  const seen = new Float64Array(seqs.length);
+  const seenOut = new Int32Array(seqs.length);
+  let frameNo = 0;
 
   // The view: center [lon, lat] (degrees) pinned at screen point (x, y),
   // length scale L (px per radian), fold 0 (globe) to 1 (Mercator).
@@ -140,6 +154,7 @@ export function createMorphRenderer(topo) {
   let vc = 0;
   let px = 0;
   let py = 0;
+  let width = Infinity;
   // The part of the sheet that's drawn: |u| <= uMax, |c·v| <= π/2 (past
   // that it would lap over a pole). While the globe is round, uMax is one
   // world (|u| <= π), so every place shows once and the far side opens as a
@@ -151,6 +166,7 @@ export function createMorphRenderer(topo) {
   let vMax = Infinity;
 
   function view(v) {
+    frameNo++;
     lon0 = v.lon * RAD;
     e = v.fold;
     c = 1 - e;
@@ -165,6 +181,7 @@ export function createMorphRenderer(topo) {
     vMax = c > FLAT_C ? Math.PI / 2 / c : Infinity;
     px = v.x;
     py = v.y;
+    width = v.width ?? Infinity;
     draw.view(px, py, R);
   }
 
@@ -174,10 +191,17 @@ export function createMorphRenderer(topo) {
   // away to nothing) and it returns 0; for a line they're flagged in OUT and
   // it returns how many there were.
   function project(s, copy, isLine = false) {
+    const key = frameNo * 64 + (copy + 8) * 2 + (isLine ? 1 : 0);
+    if (seen[s] === key) return seenOut[s];
+    seen[s] = key;
+    return (seenOut[s] = projectNow(s, copy, isLine));
+  }
+  function projectNow(s, copy, isLine) {
     // Parallels already span the sheet; everything else goes to the copy of
     // the world nearest the center, plus `copy`.
     const off = isParallel[s] ? 0 : (Math.round((lon0 - mid[s]) / TAU) + copy) * TAU - lon0;
     if (LO[s] + off > uMax || HI[s] + off < -uMax) return -1;
+    if (c < 0.5 && offScreen(LO[s] + off, HI[s] + off, (1 - e) * VLAT[s] + e * VMY[s])) return -1;
     const end = start[s] + seqs[s].length;
     const flat = c <= FLAT_C;
     let out = 0;
@@ -207,12 +231,32 @@ export function createMorphRenderer(topo) {
       const Y = Math.sin(b);
       const Z = cb * Math.cos(a);
       const n2 = Y * ct - Z * st;
+      const d = Y * st + Z * ct;
       E[i] = X;
       N[i] = n2;
-      D[i] = Y * st + Z * ct;
-      A[i] = Math.atan2(-n2, X);
+      D[i] = d;
+      // Only read round the back (see makeDrawer).
+      if (d <= 0) A[i] = Math.atan2(-n2, X);
     }
     return out;
+  }
+
+  // Whether everything between sheet longitudes u0..u1, reaching at most
+  // vFar from the equator, lands off the left or right of the screen (and so
+  // needn't be projected). Once the sheet is this flat (c < 1/2) nothing is
+  // drawn round the back, and a point's distance across the screen from the
+  // center is at least R·cos(c·v)·sin(c·|u|), which also holds where it's
+  // pushed out to the rim. Narrow screens on the flat map show a fraction of
+  // the world, so most of it is skipped there.
+  function offScreen(u0, u1, vFar) {
+    if (u0 <= 0 && u1 >= 0) return false;
+    const near = u0 > 0 ? u0 : -u1;
+    const farU = Math.min(u0 > 0 ? u1 : -u0, uMax);
+    const room = (u0 > 0 ? width - px : px) + 2;
+    if (c <= FLAT_C) return L * near > room;
+    if (c * vFar >= Math.PI / 2) return false;
+    const d = R * Math.cos(c * vFar) * Math.min(Math.sin(c * near), Math.sin(c * farU));
+    return d > room;
   }
 
   // Strokes one sequence, leaving out what's past the drawn part of the sheet.

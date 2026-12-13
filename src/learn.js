@@ -2,7 +2,7 @@ import { CONTINENTS } from './regions.js';
 import { settings } from './settings.js';
 import { progress, createSession, plan, modeOf, exactAt, SKILLS, MAX, BARS, LEVELS, tierOf, barsOf } from './progress.js';
 import { createMatcher } from './match.js';
-import { geoOrthographic, geoPath, geoGraticule10 } from 'd3-geo';
+import { createLandGlobe } from './globe.js';
 import { mix, isHex } from './color.js';
 import { swapSide } from './motion.js';
 
@@ -136,77 +136,97 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   // ---------- home screen ----------
 
   // Earth's tile: the top of the globe rising out of the bottom of it,
-  // turning slowly while the decks are in view.
+  // turning slowly while the decks are in view. Only the land and graticule
+  // move, so the glow, ocean and rim are drawn once into a layer of their
+  // own; the land is a thinned copy, drawn by the globe's own fast renderer.
   const earthArt = (() => {
     const canvas = el('canvas', { className: 'earth-art', ariaHidden: 'true' });
     const ctx = canvas.getContext('2d');
-    const proj = geoOrthographic().clipAngle(90).precision(0.6);
-    const path = geoPath(proj, ctx);
-    const grid = geoGraticule10();
+    const globe = createLandGlobe(land, 0.3);
+    const back = document.createElement('canvas');
+    let backKey = '';
+    let landColor = '';
     let lon = -10;
     let raf = 0;
     let last = 0;
+    let inView = true;
+    // The canvas is taller than the cap by PAD, room for the glow above it,
+    // which would otherwise be cut flat at the canvas top.
+    const PAD = 26;
 
     function draw() {
       const dpr = Math.min(2, devicePixelRatio || 1);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (!w || !h) return;
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
+      const W = Math.round(w * dpr);
+      const H = Math.round(h * dpr);
+      if (canvas.width !== W || canvas.height !== H) {
+        canvas.width = W;
+        canvas.height = H;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
       // A circle whose cap, h tall, meets the bottom edge well inside the
       // tile's rounded corners, so none of it is cut off; tilted so the cap
       // shows the tropics up to the mid north.
-      // The canvas is taller than the cap by PAD, room for the glow above
-      // it, which would otherwise be cut flat at the canvas top.
-      const PAD = 26;
       const cap = h - PAD;
       const c = w * 0.84;
       const r = (c * c) / (8 * cap) + cap / 2;
-      proj.scale(r).translate([w / 2, r + PAD]).rotate([lon, 50]);
-      const a = getComputedStyle(canvas).getPropertyValue('--accent').trim();
-      const accent = isHex(a) ? a : '#b5d6a7';
-      // The atmosphere: a soft glow round the rim.
-      ctx.save();
-      ctx.shadowColor = 'rgb(159 196 227 / 0.55)';
-      ctx.shadowBlur = 18;
+      const cx = w / 2;
+      const cy = r + PAD;
+      const key = `${W}x${H}`;
+      if (key !== backKey) {
+        backKey = key;
+        back.width = W;
+        back.height = H;
+        const b = back.getContext('2d');
+        b.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // The atmosphere: a soft glow round the rim.
+        b.save();
+        b.shadowColor = 'rgb(159 196 227 / 0.55)';
+        b.shadowBlur = 18;
+        b.beginPath();
+        b.arc(cx, cy, r, 0, 2 * Math.PI);
+        b.fillStyle = '#0e1619';
+        b.fill();
+        b.restore();
+        // Ocean, darker towards the bottom.
+        const sea = b.createLinearGradient(0, PAD, 0, h);
+        sea.addColorStop(0, '#16242a');
+        sea.addColorStop(1, '#0b1114');
+        b.fillStyle = sea;
+        b.fill();
+      }
+      if (!landColor) {
+        const a = getComputedStyle(canvas).getPropertyValue('--accent').trim();
+        landColor = mix('#4d5a52', isHex(a) ? a : '#b5d6a7', 0.55);
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      ctx.drawImage(back, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      globe.project(-lon, -50, r, cx, cy);
       ctx.beginPath();
-      path({ type: 'Sphere' });
-      ctx.fillStyle = '#0e1619';
-      ctx.fill();
-      ctx.restore();
-      // Ocean, darker towards the bottom.
-      const sea = ctx.createLinearGradient(0, PAD, 0, h);
-      sea.addColorStop(0, '#16242a');
-      sea.addColorStop(1, '#0b1114');
-      ctx.beginPath();
-      path({ type: 'Sphere' });
-      ctx.fillStyle = sea;
-      ctx.fill();
-      ctx.beginPath();
-      path(grid);
+      globe.strokeGraticule(ctx);
       ctx.strokeStyle = 'rgb(255 255 255 / 0.05)';
       ctx.lineWidth = 0.6;
       ctx.stroke();
       ctx.beginPath();
-      path(land);
-      ctx.fillStyle = mix('#4d5a52', accent, 0.55);
+      globe.fillLand(ctx);
+      ctx.fillStyle = landColor;
       ctx.fill();
       // A thin bright rim, lit from above.
       ctx.beginPath();
-      path({ type: 'Sphere' });
+      ctx.arc(cx, cy, r, 0, 2 * Math.PI);
       ctx.strokeStyle = 'rgb(190 220 240 / 0.45)';
       ctx.lineWidth = 1;
       ctx.stroke();
     }
 
+    const running = () => canvas.isConnected && !home.hidden && !document.hidden && inView;
+
     function frame(now) {
       raf = 0;
-      if (!canvas.isConnected || home.hidden || document.hidden) return;
+      if (!running()) return;
       // Turning at 4° a second, drawn at about 30 frames a second.
       if (now - last >= 33) {
         lon += last ? ((now - last) / 1000) * 4 : 0;
@@ -218,12 +238,25 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
 
     function start() {
       draw();
-      if (reduced() || raf) return;
+      if (reduced() || raf || !running()) return;
       last = 0;
       raf = requestAnimationFrame(frame);
     }
+    // Scrolled out of sight (the decks are a sheet on phones), it stops.
+    new IntersectionObserver(([e]) => {
+      inView = e.isIntersecting;
+      if (inView) start();
+    }).observe(canvas);
     document.addEventListener('visibilitychange', () => !document.hidden && canvas.isConnected && start());
     addEventListener('resize', () => canvas.isConnected && draw());
+    settings.subscribe((k) => {
+      if (k !== 'accent') return;
+      // The custom property updates first (main.js), then this reads it.
+      requestAnimationFrame(() => {
+        landColor = '';
+        if (canvas.isConnected) draw();
+      });
+    });
     return { canvas, start };
   })();
 
@@ -392,6 +425,18 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   const promptFlagBox = $('#prompt-flag-box');
   const promptFlag = $('#prompt-flag');
   const promptSlot = $('#prompt-slot');
+  // Wide screens ask over the map, where the eye already is. On narrow ones
+  // the card is a sheet over the bottom of the map, and the question and its
+  // answers go in it, under the thumb, leaving the map above clear.
+  const narrow = matchMedia('(max-width: 719px)');
+  const promptHome = prompt.parentElement;
+  const promptNext = prompt.nextSibling;
+  function placePrompt() {
+    if (narrow.matches) body.insertBefore(prompt, flagBox);
+    else promptHome.insertBefore(prompt, promptNext);
+  }
+  narrow.addEventListener('change', placePrompt);
+  placePrompt();
   // Every place, for finding one anywhere, and every place on a continent.
   const everywhere = new Set(places.map((p) => p.name));
   function continentOf(name) {
@@ -539,9 +584,12 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
       const ctx = Object.assign(document.createElement('canvas'), { width: W, height: H }).getContext('2d', {
         willReadFrequently: true,
       });
+      // One flag at a time, in idle moments, so it never holds up a frame.
+      const idle = () => new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(r, { timeout: 500 }) : setTimeout(r, 16)));
       for (const p of places) {
         const url = info[p.name] && flagUrl(info[p.name].flag);
         if (!url) continue;
+        await idle();
         const img = new Image();
         img.src = url;
         try {
@@ -856,9 +904,9 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   function focusPoint() {
     if (performance.now() - lastPointer.t < 800) return lastPointer;
     // Beside the prompt rather than on it, so the answer it reveals shows.
-    if (!prompt.hidden) {
+    if (!prompt.hidden && !narrow.matches) {
       const r = prompt.getBoundingClientRect();
-      return { x: r.right + 44, y: r.top + r.height / 2 };
+      return { x: Math.min(r.right + 44, innerWidth - 44), y: r.top + r.height / 2 };
     }
     const r = nameEl.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };

@@ -194,7 +194,23 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   let insetAnim = null;
   const viewW = () => w - inset;
   const midX = () => inset + viewW() / 2;
+  // Pixels at the top and bottom covered by sheets (phones: the Learn decks,
+  // a quiz card, a place's details) and the bar above them. The map centers
+  // itself in what's left, easing along as they change.
+  let insetT = 0;
+  let insetB = 0;
+  let insetTTarget = 0;
+  let insetBTarget = 0;
+  let insetYAnim = null;
+  const viewH = () => h - insetT - insetB;
+  const midY = () => insetT + viewH() / 2;
+  const viewHTarget = () => h - insetTTarget - insetBTarget;
   let dpr = 1;
+  // The most canvas pixels per CSS pixel the device gets. A device that
+  // can't keep up (a slow phone filling a large high-density screen) is
+  // stepped down, one notch at a time, for the rest of the visit: see
+  // watchSpeed().
+  let dprMax = 2;
   let colors;
 
   const globe = { rot: [-12, -28], k: intro ? INTRO_K : 1 };
@@ -336,7 +352,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // ---------- geometry ----------
 
   // Phones get a globe that nearly fills the width; desktops leave more air.
-  const radiusFor = (vw) => (Math.min(vw, h) / 2) * (vw < 560 ? 0.94 : 0.86);
+  const radiusFor = (vw, vh = viewH()) => (Math.min(vw, vh) / 2) * (vw < 560 ? 0.94 : 0.86);
   const globeRadius = () => radiusFor(viewW());
   // At k = 1 the cropped latitude band exactly fills the screen height; the
   // map repeats horizontally, so width never constrains it.
@@ -360,7 +376,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   function centerFlatOn([lon, lat]) {
     const s = flatBase() * flat.k;
     flat.cx = midX() - s * wrapLon(lon) * RAD;
-    flat.cy = h / 2 + s * mercY(clamp(lat, -80, 80));
+    flat.cy = midY() + s * mercY(clamp(lat, -80, 80));
     clampFlat();
   }
 
@@ -368,14 +384,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     if (mode === 'globe') {
       return ortho
         .scale(globeRadius() * globe.k)
-        .translate([midX(), h / 2])
+        .translate([midX(), midY()])
         .rotate([globe.rot[0], globe.rot[1], 0]);
     }
     return merc.scale(flatBase() * flat.k).translate([flat.cx, flat.cy]);
   }
 
   function screenCenter() {
-    const p = projection().invert([midX(), h / 2]);
+    const p = projection().invert([midX(), midY()]);
     return p && Number.isFinite(p[0]) ? [wrapLon(p[0]), p[1]] : null;
   }
 
@@ -385,7 +401,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   function detailPx() {
     if (mode === 'globe') return globeRadius() * globe.k * RAD;
     const S = flatBase() * flat.k;
-    return (S * RAD) / Math.cos(Math.atan(Math.sinh((flat.cy - h / 2) / S)));
+    return (S * RAD) / Math.cos(Math.atan(Math.sinh((flat.cy - midY()) / S)));
   }
 
   // The globe's detail tiles, projected, or null to draw world.json.
@@ -395,17 +411,17 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // What's on screen, in degrees, once the rim is out of view: from the
     // corners and edge midpoints, longitudes unwrapped round the center.
     let bbox = null;
-    if (r > Math.hypot(Math.max(midX(), w - midX()), h / 2)) {
+    if (r > Math.hypot(Math.max(midX(), w - midX()), Math.max(midY(), h - midY()))) {
       const proj = projection();
       bbox = [Infinity, -Infinity, Infinity, -Infinity];
       for (const [sx, sy] of [[0, 0], [w / 2, 0], [w, 0], [w, h / 2], [w, h], [w / 2, h], [0, h], [0, h / 2]]) {
         const p = proj.invert([sx, sy]);
-        if (!p || !Number.isFinite(p[0])) return detail.globe(detailPx(), lon, lat, midX(), h / 2, r, w, h, null);
+        if (!p || !Number.isFinite(p[0])) return detail.globe(detailPx(), lon, lat, midX(), midY(), r, w, h, null);
         const l = lon + wrapLon(p[0] - lon);
         bbox = [Math.min(bbox[0], l), Math.max(bbox[1], l), Math.min(bbox[2], p[1]), Math.max(bbox[3], p[1])];
       }
     }
-    return detail.globe(detailPx(), lon, lat, midX(), h / 2, r, w, h, bbox);
+    return detail.globe(detailPx(), lon, lat, midX(), midY(), r, w, h, bbox);
   }
 
   // `k` capped at the zoom limit for the place at screen point `at` (MAX_PX,
@@ -451,7 +467,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const r = globeRadius() * globe.k;
     const globeRenderer = getGlobe();
     const dt = globeDetail(r);
-    globeRenderer.project(-globe.rot[0], -globe.rot[1], r, midX(), h / 2, !dt);
+    globeRenderer.project(-globe.rot[0], -globe.rot[1], r, midX(), midY(), !dt);
     const fillShape = (c) => {
       if (dt) for (const t of dt) t.fillShape(ctx, c.index);
       else globeRenderer.fillCountry(ctx, c.index);
@@ -464,7 +480,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(midX(), h / 2, r, 0, 2 * Math.PI);
+    ctx.arc(midX(), midY(), r, 0, 2 * Math.PI);
     ctx.strokeStyle = colors.edge;
     ctx.lineWidth = 1;
     ctx.stroke();
@@ -772,7 +788,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const sp = Math.sin(p);
     const cp = Math.cos(p);
     const x0 = midX();
-    const y0 = h / 2;
+    const y0 = midY();
     return (L, i) => {
       const x = L.X[i];
       const y = L.Y[i];
@@ -941,8 +957,24 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     return best;
   }
 
+  // The gaps between frames while the map keeps animating. If the median of
+  // a run of them is under 25 fps (a cap of 30 to save power is left alone),
+  // drawing is too slow: the canvas drops to the next resolution step.
+  const DPR_STEPS = [2, 1.5, 1.25, 1];
+  const gaps = [];
+  function watchSpeed(gap) {
+    gaps.push(gap);
+    if (gaps.length < 45) return;
+    const median = gaps.sort((a, b) => a - b)[gaps.length >> 1];
+    gaps.length = 0;
+    if (median <= 40 || dpr <= 1) return;
+    dprMax = DPR_STEPS.find((d) => d < dpr - 0.01) ?? 1;
+    resize();
+  }
+
   function frame(now) {
     raf = 0;
+    if (last) watchSpeed(now - last);
     const dt = last ? Math.min(now - last, 50) : 0;
     last = now;
     let active = false;
@@ -954,6 +986,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // Before the fly-to, which centers on midX().
     if (insetAnim) {
       if (insetAnim(now)) insetAnim = null;
+      needsRender = active = true;
+    }
+    if (insetYAnim) {
+      if (insetYAnim(now)) insetYAnim = null;
       needsRender = active = true;
     }
     if (anim) {
@@ -1038,7 +1074,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       // pull fades out towards the rim, where a small cursor offset would mean
       // a big rotation and the view would lurch or swing round.
       let proj = projection();
-      const edge = Math.hypot(px - midX(), py - h / 2) / proj.scale();
+      const edge = Math.hypot(px - midX(), py - midY()) / proj.scale();
       const weight = 1 - smoothstep(0.7, 0.95, edge);
       const before = weight > 0 ? proj.invert([px, py]) : null;
       globe.k = clamp(k, GLOBE_MIN_K, GLOBE_MAX_K);
@@ -1093,15 +1129,16 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // `share` is how much of the view it should fill.
   function fitK(c, share = 0.8) {
     const vw = w - insetTarget;
+    const vh = viewHTarget();
     const { ang, dx, dy } = extentOf(c);
     if (mode === 'globe') {
-      const room = (Math.min(vw, h) / 2) * share;
-      return Math.max(1, room / (radiusFor(vw) * Math.sin(Math.max(1e-6, Math.min(ang, Math.PI / 2)))));
+      const room = (Math.min(vw, vh) / 2) * share;
+      return Math.max(1, room / (radiusFor(vw, vh) * Math.sin(Math.max(1e-6, Math.min(ang, Math.PI / 2)))));
     }
     const base = flatBase();
     return Math.max(
       flatMinK(),
-      Math.min((vw * share) / (2 * base * Math.max(1e-6, dx)), (h * share) / (2 * base * Math.max(1e-6, dy))),
+      Math.min((vw * share) / (2 * base * Math.max(1e-6, dx)), (vh * share) / (2 * base * Math.max(1e-6, dy))),
     );
   }
 
@@ -1191,6 +1228,39 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       t0 ||= now;
       const t = Math.min(1, (now - t0) / INSET_MS);
       step(from + (px - from) * easeInOut(t));
+      return t >= 1;
+    };
+    schedule();
+  }
+
+  // Eases the map's middle into the room left by sheets over its top and
+  // bottom (or back). The flat map keeps the same place in the middle.
+  function setInsetY(top, bottom, { animate = true } = {}) {
+    if (top === insetTTarget && bottom === insetBTarget) return;
+    insetTTarget = top;
+    insetBTarget = bottom;
+    const [t0v, b0v] = [insetT, insetB];
+    const step = (t, b) => {
+      const before = midY();
+      insetT = t;
+      insetB = b;
+      if (mode === 'flat') {
+        flat.cy += midY() - before;
+        clampFlat();
+      }
+    };
+    if (!animate || reducedMotion) {
+      insetYAnim = null;
+      step(top, bottom);
+      invalidate();
+      return;
+    }
+    let t0 = 0;
+    insetYAnim = (now) => {
+      t0 ||= now;
+      const t = Math.min(1, (now - t0) / INSET_MS);
+      const e = easeInOut(t);
+      step(t0v + (top - t0v) * e, b0v + (bottom - b0v) * e);
       return t >= 1;
     };
     schedule();
@@ -1292,8 +1362,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const L = r0 * Math.pow(s1 / r0, zoom);
     // Where the center lands on the flat map (its latitude may be clamped).
     const yFlat = flat.cy - s1 * mercY(morph.lat);
-    const y = h / 2 + (yFlat - h / 2) * fold;
-    m.view({ lon: morph.lon, lat: morph.lat, scale: L, fold, x: midX(), y });
+    const y = midY() + (yFlat - midY()) * fold;
+    m.view({ lon: morph.lon, lat: morph.lat, scale: L, fold, x: midX(), y, width: w });
     const globeness = 1 - fold;
 
     // The graticule and outline belong to the globe and fade as it opens.
@@ -1431,7 +1501,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // The [lon, lat] under a screen point, or null off the globe.
   function geoAt(x, y) {
     const proj = projection();
-    if (mode === 'globe' && Math.hypot(x - midX(), y - h / 2) > proj.scale()) return null;
+    if (mode === 'globe' && Math.hypot(x - midX(), y - midY()) > proj.scale()) return null;
     const p = proj.invert([x, y]);
     return p && Number.isFinite(p[0]) ? [wrapLon(p[0]), p[1]] : null;
   }
@@ -1634,7 +1704,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const r = canvas.getBoundingClientRect();
     w = r.width;
     h = r.height;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    dpr = Math.min(window.devicePixelRatio || 1, dprMax);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     if (!flatReady) {
@@ -1699,6 +1769,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     setAccent,
     setMode,
     setInset,
+    setInsetY,
     setIntro,
     clearSelection: () => select(null),
     // null turns learn mode off; otherwise { only, tint, onPick, wrong }.
@@ -1744,7 +1815,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       let [lon, lat] = c.focus;
       if (below > 0) {
         if (mode === 'globe') {
-          const r = radiusFor(w - insetTarget) * k;
+          const r = radiusFor(w - insetTarget, viewHTarget()) * k;
           lat = clamp(lat + Math.asin(Math.min(1, below / r)) / RAD, -89, 89);
         } else {
           const y = mercY(clamp(lat, -80, 80)) + below / (flatBase() * k);
