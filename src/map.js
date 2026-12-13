@@ -1640,13 +1640,26 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1, { soft: true });
     },
     // A gentle move to a place, without selecting it. `close` zooms in on it
-    // too (see closeK).
-    flyToName(name, { close = false } = {}) {
+    // too (see closeK), and then `below` puts it that many pixels under the
+    // middle of the view, clear of anything over the top of the map. `fast`
+    // skips the gentle easing.
+    flyToName(name, { close = false, below = 0, fast = false } = {}) {
       const c = countries.find((x) => x.name === name);
       if (!c) return;
       stopMotion();
-      if (close) flyToPoint(c.focus, closeK(c), { soft: true, exact: true });
-      else flyToPoint(c.focus, fitK(c), { soft: true });
+      if (!close) return flyToPoint(c.focus, fitK(c), { soft: !fast });
+      const k = closeK(c);
+      let [lon, lat] = c.focus;
+      if (below > 0) {
+        if (mode === 'globe') {
+          const r = radiusFor(w - insetTarget) * k;
+          lat = clamp(lat + Math.asin(Math.min(1, below / r)) / RAD, -89, 89);
+        } else {
+          const y = mercY(clamp(lat, -80, 80)) + below / (flatBase() * k);
+          lat = clamp((2 * Math.atan(Math.exp(y)) - Math.PI / 2) / RAD, -80, 80);
+        }
+      }
+      flyToPoint([lon, lat], k, { soft: !fast, exact: true });
     },
     // Eases back out to the default zoom, wherever the map is looking.
     zoomOut() {

@@ -40,7 +40,7 @@ function shuffle(list) {
   return a;
 }
 
-const PRESETS = { map: ['map'], flags: ['flag', 'pick'], mix: ['map', 'flag', 'pick'] };
+const PRESETS = { map: ['map'], flags: ['flag'], mix: ['map', 'flag'] };
 const PRESET_ORDER = ['map', 'flags', 'mix'];
 
 // `places` are every place that can be learned (no Antarctica), each with its
@@ -59,7 +59,8 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   const pool = () => places.filter((p) => settings.get('territories') || isCountry(p));
   const matcher = createMatcher(places.map((p) => p.name));
   const preset = () => {
-    const s = settings.get('skills') ?? [];
+    // 'pick' was its own skill once, now part of 'flag'.
+    const s = [...new Set((settings.get('skills') ?? []).map((k) => (k === 'pick' ? 'flag' : k)))];
     return PRESET_ORDER.find((k) => PRESETS[k].length === s.length && PRESETS[k].every((x) => s.includes(x))) ?? 'map';
   };
   const skills = () => PRESETS[preset()];
@@ -365,6 +366,8 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   const prompt = $('#prompt');
   const promptLabel = $('#prompt-label');
   const promptName = $('#prompt-name');
+  const promptFlagBox = $('#prompt-flag-box');
+  const promptFlag = $('#prompt-flag');
   const promptSlot = $('#prompt-slot');
   // Every place, for finding one anywhere, and every place on a continent.
   const everywhere = new Set(places.map((p) => p.name));
@@ -500,6 +503,53 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     return [...region.slice(0, k), ...continent, ...region.slice(k), ...rest].slice(0, n).map((p) => p.name);
   }
 
+  // Places whose flags look most like `name`'s, as wrong answers, or null
+  // if the flags haven't been compared yet. Each flag is drawn tiny once,
+  // and compared pixel by pixel.
+  const flagPixels = new Map();
+  flagsReady
+    .then(async () => {
+      const W = 16;
+      const H = 10;
+      const ctx = Object.assign(document.createElement('canvas'), { width: W, height: H }).getContext('2d', {
+        willReadFrequently: true,
+      });
+      for (const p of places) {
+        const url = info[p.name] && flagUrl(info[p.name].flag);
+        if (!url) continue;
+        const img = new Image();
+        img.src = url;
+        try {
+          await img.decode();
+        } catch {
+          continue;
+        }
+        ctx.clearRect(0, 0, W, H);
+        ctx.drawImage(img, 0, 0, W, H);
+        flagPixels.set(p.name, ctx.getImageData(0, 0, W, H).data);
+      }
+    })
+    .catch(() => {});
+  function lookAlikes(name, n) {
+    const me = flagPixels.get(name);
+    if (!me) return null;
+    const key = flagKey(name);
+    const diff = (a) => {
+      let d = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        d += (a[i] - me[i]) ** 2 + (a[i + 1] - me[i + 1]) ** 2 + (a[i + 2] - me[i + 2]) ** 2;
+      }
+      return d;
+    };
+    const near = pool()
+      .filter((p) => p.name !== name && flagKey(p.name) !== key && flagPixels.has(p.name))
+      .map((p) => [p.name, diff(flagPixels.get(p.name))])
+      .sort((a, b) => a[1] - b[1]);
+    if (near.length < n) return null;
+    // A few more than needed, so it isn't always the same ones.
+    return shuffle(near.slice(0, n + 2)).slice(0, n).map(([o]) => o);
+  }
+
   // Moves on to the next card: the old one fades out, the new one in.
   async function show(fade = true) {
     clearTimeout(flyTimer);
@@ -525,15 +575,16 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
 
   // The choices and the typing box sit in the card, or, for a map question,
   // in the prompt over the map.
-  function placeAnswers(inPrompt) {
+  function placeAnswers(inPrompt = true) {
     if (inPrompt) promptSlot.append(choicesEl, typed);
     else body.insertBefore(typed, officialEl), body.insertBefore(choicesEl, typed);
   }
 
-  function nameChoices(name) {
+  function nameChoices(name, alike = false) {
     choicesEl.className = 'choices names';
+    const others = (alike && lookAlikes(name, CHOICES - 1)) || distractors(name, CHOICES - 1);
     choicesEl.replaceChildren(
-      ...shuffle([name, ...distractors(name, CHOICES - 1)]).map((o, i) => {
+      ...shuffle([name, ...others]).map((o, i) => {
         const b = el('button', { type: 'button' }, el('kbd', {}, String(i + 1)), el('span', {}, o));
         b.dataset.option = o;
         return b;
@@ -552,10 +603,11 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
 
   function render(c) {
     const { skill, name } = c;
-    const level = progress.level(skill, name);
+    const level = progress.level(skill, name, c.scope);
     const mode = modeOf(skill, level);
-    const exact = mode === 'name-type' && exactAt(skill, level);
-    q = { card: c, mode, exact, answered: false, typing: mode === 'type' || mode === 'name-type' };
+    const typing = mode === 'type' || mode === 'name-type';
+    const exact = typing && exactAt(skill, level);
+    q = { card: c, mode, exact, answered: false, typing };
     setTop();
     end.hidden = true;
     body.hidden = false;
@@ -572,9 +624,9 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     clearFacts();
     nameEl.classList.remove('veiled');
     prompt.dataset.state = 'ask';
-    const onMap = skill === 'map';
-    prompt.hidden = !onMap;
-    placeAnswers(onMap);
+    prompt.hidden = false;
+    promptFlagBox.hidden = true;
+    placeAnswers();
 
     if (mode === 'find' || mode === 'find-hard') {
       const hard = mode === 'find-hard';
@@ -599,17 +651,29 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
       setFlag(name);
       if (mode === 'name') nameChoices(name);
       else typeBox();
-    } else if (skill === 'flag') {
+    } else if (mode !== 'pick') {
       verdict.textContent = 'Whose flag is this?';
       nameEl.textContent = name;
       nameEl.classList.add('veiled');
-      flagBox.classList.remove('veiled');
+      promptLabel.textContent = 'Whose flag is this?';
+      promptName.hidden = true;
+      // The flag is asked in the prompt; the card's shows with the answer.
+      const facts = info[name];
+      promptFlagBox.style.setProperty('--r', facts?.ratio ?? 1.5);
+      promptFlag.src = (facts && flagUrl(facts.flag)) ?? '';
+      promptFlagBox.hidden = false;
+      flagBox.classList.add('veiled');
       setFlag(name);
       if (q.typing) typeBox();
-      else nameChoices(name);
+      else nameChoices(name, mode === 'choice-alike');
     } else {
-      verdict.textContent = 'Pick the flag of';
+      verdict.textContent = 'Pick the flag';
       nameEl.textContent = name;
+      promptLabel.textContent = 'Pick the flag of';
+      promptName.textContent = name;
+      promptName.hidden = false;
+      flagBox.classList.add('veiled');
+      setFlag(name);
       choicesEl.className = 'choices flags';
       choicesEl.replaceChildren(
         ...shuffle([name, ...distractors(name, CHOICES - 1)]).map((o, i) => {
@@ -684,7 +748,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     // Naming it: the answer never shows in the prompt, which keeps its size
     // (the card beside it has the name).
     promptName.textContent = name;
-    promptName.hidden = naming;
+    promptName.hidden = naming || (skill === 'flag' && q.mode !== 'pick');
     nameEl.classList.remove('veiled');
     flagBox.classList.remove('veiled');
     renderFacts(name);
@@ -709,7 +773,12 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     const wrongPick = !right && pickedName && byName.has(pickedName) ? pickedName : null;
     quiz({ wrong: wrongPick });
     map.selectByName(name, { focus: false });
-    if (!naming && !(skill === 'map' && right)) flyTimer = setTimeout(() => s && map.flyToName(name), FLY_DELAY);
+    if (skill === 'flag') {
+      // Flags: straight to it, zoomed in, below the prompt.
+      const below = innerWidth >= 720 && !prompt.hidden ? prompt.getBoundingClientRect().bottom / 2 : 0;
+      map.flyToName(name, { close: true, below, fast: true });
+      closeUp = true;
+    } else if (!naming && !right) flyTimer = setTimeout(() => s && map.flyToName(name), FLY_DELAY);
     nextBtn.focus({ preventScroll: true });
     if (right) startAuto();
   }

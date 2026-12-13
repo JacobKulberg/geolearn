@@ -11,7 +11,7 @@ const GROUPS = {
     ],
     'Middle Africa': [
       'Angola', 'Cameroon', 'Central African Republic', 'Chad', 'Congo',
-      'Democratic Republic of the Congo', 'Equatorial Guinea', 'Gabon', 'São Tomé and Principe',
+      'Democratic Republic of the Congo', 'Equatorial Guinea', 'Gabon', 'São Tomé and Príncipe',
     ],
     'Southern Africa': ['Botswana', 'Eswatini', 'Lesotho', 'Namibia', 'South Africa'],
     'Western Africa': [
@@ -49,7 +49,7 @@ const GROUPS = {
     'Southern Europe': [
       'Albania', 'Andorra', 'Bosnia and Herzegovina', 'Croatia', 'Greece', 'Italy', 'Kosovo',
       'Malta', 'Montenegro', 'North Macedonia', 'Portugal', 'San Marino', 'Serbia', 'Slovenia',
-      'Spain', 'Vatican',
+      'Spain', 'Vatican City',
     ],
     'Western Europe': [
       'Austria', 'Belgium', 'France', 'Germany', 'Liechtenstein', 'Luxembourg', 'Monaco',
@@ -57,7 +57,7 @@ const GROUPS = {
     ],
   },
   'North America': {
-    'Northern America': ['Canada', 'United States of America'],
+    'Northern America': ['Canada', 'United States'],
     'Central America': [
       'Belize', 'Costa Rica', 'El Salvador', 'Guatemala', 'Honduras', 'Mexico', 'Nicaragua',
       'Panama',
@@ -105,7 +105,7 @@ const TERRITORIES = {
     'South America': ['Falkland Islands', 'South Georgia and the South Sandwich Islands'],
   },
   Europe: {
-    'Northern Europe': ['Åland', 'Faroe Islands', 'Guernsey', 'Isle of Man', 'Jersey'],
+    'Northern Europe': ['Åland Islands', 'Faroe Islands', 'Guernsey', 'Isle of Man', 'Jersey'],
   },
   Africa: {
     'Eastern Africa': ['British Indian Ocean Territory', 'French Southern and Antarctic Lands'],

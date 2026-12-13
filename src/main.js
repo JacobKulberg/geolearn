@@ -271,14 +271,20 @@ function visible() {
   const q = fold(filter.query.trim());
   const pool = filter.disputed ? disputedOnly : countriesOnly;
   const shown = pool.filter((c) => matchesPlace(c) && (!q || c.key.includes(q)));
+  if (!q) return shown;
   // A search in the countries view also turns up matching disputed areas and
   // territories, so typing "Palestine" or "Greenland" never comes back empty.
   // They stay out of the unfiltered list and its counts.
-  if (q && !filter.disputed) {
-    const extra = [...disputedOnly, ...territoriesOnly].filter((c) => matchesPlace(c) && c.key.includes(q));
-    return [...shown, ...extra].sort((a, b) => a.name.localeCompare(b.name));
-  }
-  return shown;
+  const extra = filter.disputed
+    ? []
+    : [...disputedOnly, ...territoriesOnly].filter((c) => matchesPlace(c) && c.key.includes(q));
+  // Names that start with the search first, then names with it anywhere, then
+  // places found by their country's name ("united states" finds Guam).
+  const rank = (c) => {
+    const n = fold(c.name);
+    return n.startsWith(q) ? 0 : n.includes(q) ? 1 : 2;
+  };
+  return [...shown, ...extra].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
 function renderList() {

@@ -31,6 +31,16 @@ const CODE = {
   'Christmas Island and Cocos Islands': 'CX',
 };
 
+// Official names the dataset gets wrong; null for none.
+const OFFICIAL = {
+  // "Republic of Ireland" is a description; the name is just Ireland.
+  Ireland: 'Ireland',
+  // The dataset's is one side's name in the dispute.
+  'Western Sahara': null,
+  // The dataset's covers only Christmas Island.
+  'Christmas Island and Cocos Islands': null,
+};
+
 // The dataset's languages mix official, national, regional and widely spoken
 // ones. These are the official languages at the national level where it gets
 // them wrong or leaves some out.
@@ -316,7 +326,9 @@ for (const [name, c] of found) {
   info[name] = {
     flag: code,
     ratio: ratioOf(svg, code),
-    official: c.name.official,
+    ...((name in OFFICIAL ? OFFICIAL[name] : c.name.official) && {
+      official: name in OFFICIAL ? OFFICIAL[name] : c.name.official,
+    }),
     capital: c.capital,
     area: c.area,
     languages: LANGUAGES[name] ?? Object.values(c.languages ?? {}),

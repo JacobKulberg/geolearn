@@ -3,7 +3,7 @@
 
 // Other names → the map's name.
 const ALIASES = {
-  'United States of America': ['usa', 'us', 'united states', 'america', 'the states'],
+  'United States': ['usa', 'us', 'united states of america', 'america', 'the states'],
   'United Kingdom': ['uk', 'britain', 'great britain', 'gb'],
   "Côte d'Ivoire": ['ivory coast'],
   Czechia: ['czech republic'],
@@ -15,9 +15,9 @@ const ALIASES = {
   'North Macedonia': ['macedonia'],
   Netherlands: ['holland'],
   'Cabo Verde': ['cape verde'],
-  Vatican: ['vatican city', 'holy see'],
+  'Vatican City': ['vatican', 'holy see'],
   'United Arab Emirates': ['uae', 'emirates'],
-  'São Tomé and Principe': ['sao tome'],
+  'São Tomé and Príncipe': ['sao tome', 'sao tome and principe'],
   Turkey: ['turkiye'],
   Micronesia: ['federated states of micronesia', 'fsm'],
   'Bosnia and Herzegovina': ['bosnia'],

@@ -540,8 +540,8 @@ a:focus-visible {
 }
 .overall {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px;
 }
 .overall .stat {
   display: flex;
@@ -912,7 +912,6 @@ kbd {
 .card-flag img { transition: opacity 280ms ease-out; }
 .card-flag.veiled img { opacity: 0; transition: none; }
 /* Picking the flag: the choices are the flags. */
-.card-body[data-skill="pick"] .card-flag { display: none; }
 
 .card-body h2 {
   margin: 0;
@@ -1333,8 +1332,13 @@ kbd {
 }
 .prompt .choices.names button { min-height: 44px; font-size: 14px; }
 .prompt .typed { width: min(360px, calc(100vw - var(--side, 0px) - 80px)); margin: 8px auto 0; }
+.prompt-flag { --flag-h: 150px; margin: 8px 0 2px; }
+.prompt-flag[hidden] { display: none; }
+.prompt .choices.flags { width: min(460px, calc(100vw - var(--side, 0px) - 80px)); }
+.prompt .choices.flags button { height: 104px; }
+.prompt .choices.flags img { height: 56px; }
 /* The card mirrors the prompt, so it needn't repeat the question. */
-.card-body[data-state="ask"]:is([data-mode="find"], [data-mode="find-hard"]) #card-name { opacity: 0.5; }
+.card-body[data-state="ask"]:is([data-mode="find"], [data-mode="find-hard"], [data-mode="pick"]) #card-name { opacity: 0.5; }
 
 @media (max-width: 719px) {
   .prompt { padding: 10px 16px 12px; }

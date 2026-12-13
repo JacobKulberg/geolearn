@@ -15,6 +15,10 @@ const FULL = {
   'St. Kitts and Nevis': 'Saint Kitts and Nevis',
   'St. Vin. and Gren.': 'Saint Vincent and the Grenadines',
   'W. Sahara': 'Western Sahara',
+  Vatican: 'Vatican City',
+  'United States of America': 'United States',
+  'São Tomé and Principe': 'São Tomé and Príncipe',
+  Åland: 'Åland Islands',
   // Territories
   'Ashmore and Cartier Is.': 'Ashmore and Cartier Islands',
   'Br. Indian Ocean Ter.': 'British Indian Ocean Territory',

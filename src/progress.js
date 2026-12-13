@@ -39,14 +39,11 @@ const OLD_KEY = 'geolearn:progress';
 
 export const SKILLS = {
   map: { title: 'Know it on the map', short: 'Map' },
-  flag: { title: 'Name the flag', short: 'Flag' },
-  pick: { title: 'Pick the flag', short: 'Pick' },
+  flag: { title: 'Know the flag', short: 'Flags' },
 };
 export const LEVELS = 5;
 export const BARS = 5;
 export const MAX = LEVELS * BARS;
-// Flags are typed from this level on.
-export const TYPE_AT = 3;
 
 // The level (1 to 5) and bars (1 to 5) of a card's points.
 export const tierOf = (p) => (p <= 0 ? 1 : Math.ceil(p / BARS));
@@ -69,18 +66,19 @@ export const wrongFrom = (p, by = 1) => Math.max(1, p - by);
 //   name-type  the place lit up on the map; type its name (at the top
 //              level with no suggestions and no allowance for typos; see
 //              exactAt)
-//   choice / type   a flag; choose or type its name
-//   pick       a name; pick its flag
+//   pick         a name; pick its flag from four
+//   choice       a flag; choose its name from four
+//   choice-alike a flag; choose its name from four whose flags look like it
+//   type         a flag; type its name (at the top level, exactly)
 export function modeOf(skill, p) {
   const t = tierOf(p);
   if (skill === 'map') return ['name', 'find', 'find-hard', 'name-type', 'name-type'][t - 1];
-  if (skill === 'flag') return t >= TYPE_AT ? 'type' : 'choice';
-  return 'pick';
+  return ['pick', 'choice', 'choice-alike', 'type', 'type'][t - 1];
 }
 
-// The top level of the map: the name typed in full and spelled right, with
-// no suggestions to pick from.
-export const exactAt = (skill, p) => skill === 'map' && tierOf(p) >= LEVELS;
+// The top level: the name typed in full and spelled right, with no
+// suggestions to pick from.
+export const exactAt = (skill, p) => tierOf(p) >= LEVELS;
 
 // Cards before one comes back, by its level.
 const GAPS = { 1: 2, 2: 3, 3: 5, 4: 8, 5: 12 };
@@ -98,13 +96,39 @@ const REVIEW_GAP = 30;
 function load() {
   try {
     const now = localStorage.getItem(KEY);
-    if (now) return JSON.parse(now) ?? {};
+    if (now) return mergeFlags(JSON.parse(now) ?? {});
     const old = JSON.parse(localStorage.getItem(OLD_KEY)) ?? {};
     for (const c of Object.values(old)) c.l = c.l > 0 ? (c.l - 1) * BARS + 1 : 0;
-    return old;
+    return mergeFlags(old);
   } catch {
     return {};
   }
+}
+// Naming a flag and picking one used to be two cards; now they're one,
+// starting from whichever was further along. And some places were renamed.
+const RENAMED = {
+  Vatican: 'Vatican City',
+  'United States of America': 'United States',
+  'São Tomé and Principe': 'São Tomé and Príncipe',
+  Åland: 'Åland Islands',
+};
+function mergeFlags(all) {
+  for (const k of Object.keys(all)) {
+    const i = k.indexOf(':', k.startsWith('w:') ? 2 : 0);
+    const to = RENAMED[k.slice(i + 1)];
+    if (to) {
+      all[`${k.slice(0, i + 1)}${to}`] ??= all[k];
+      delete all[k];
+    }
+  }
+  for (const k of Object.keys(all)) {
+    const m = /^(w:)?pick:(.*)$/.exec(k);
+    if (!m) continue;
+    const f = `${m[1] ?? ''}flag:${m[2]}`;
+    if (!all[f] || all[k].l > all[f].l) all[f] = all[k];
+    delete all[k];
+  }
+  return all;
 }
 let cards = load();
 const listeners = new Set();
