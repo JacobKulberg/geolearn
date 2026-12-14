@@ -59,13 +59,13 @@ let selectedName = null; // mirrored from the map, for the list highlight
 let learn = null; // learn mode, set up once the country list is ready
 
 const savedMode = () => (settings.get('mode') === 'flat' ? 'flat' : 'globe');
-// Two views of one page: Learn at / (the point of the app) and Explore at
-// /globe/, the map to wander round. index.html sets the class before first
-// paint.
-const viewFromUrl = () => (location.pathname.endsWith('/globe/') ? 'explore' : 'learn');
+// Two views of one page: Learn at /learn/ (the point of the app, also shown
+// at / without redirecting) and Explore at /explore/, the map to wander round.
+// index.html sets the class before first paint.
+const viewFromUrl = () => (location.pathname.endsWith('/explore/') ? 'explore' : 'learn');
 let view = viewFromUrl();
-const learnUrl = import.meta.env.BASE_URL;
-const exploreUrl = `${learnUrl}globe/`;
+const learnUrl = `${import.meta.env.BASE_URL}learn/`;
+const exploreUrl = `${import.meta.env.BASE_URL}explore/`;
 
 const startAccent = isHex(settings.get('accent')) ? settings.get('accent') : PRESETS[0].hex;
 

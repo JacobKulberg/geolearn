@@ -70,8 +70,8 @@
     </style>
   </head>
   <body>
-    <!-- Before anything paints: / is Learn, /globe/ is Explore. -->
-    <script>document.body.classList.add(location.pathname.endsWith('/globe/') ? 'view-explore' : 'view-learn')</script>
+    <!-- Before anything paints: / and /learn/ are Learn, /explore/ is Explore. -->
+    <script>document.body.classList.add(location.pathname.endsWith('/explore/') ? 'view-explore' : 'view-learn')</script>
 
     <div id="loader" role="progressbar" aria-label="Loading the map" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
       <svg viewBox="-80 -80 160 160" aria-hidden="true">
@@ -237,8 +237,8 @@
     <header class="bar top">
       <span class="wordmark">geolearn</span>
       <nav class="views" aria-label="Mode">
-        <a href="/" id="learn-link">Learn</a>
-        <a href="/globe/" id="explore-link">Explore</a>
+        <a href="/learn/" id="learn-link">Learn</a>
+        <a href="/explore/" id="explore-link">Explore</a>
       </nav>
       <nav class="actions">
         <!-- On narrow screens the projection switch lives up here, clear of

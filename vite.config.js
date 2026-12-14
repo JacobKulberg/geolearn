@@ -50,32 +50,35 @@ function preloadData() {
   };
 }
 
-// / (Learn) and /globe/ (Explore) are the same page in two states, so
-// Explore's URL can be opened directly or reloaded: the build writes a copy of
-// index.html to globe/index.html. Dev and preview serve index.html there
-// anyway (SPA fallback); they just need /globe sent on to /globe/, as static
-// hosts do.
-function globeRoute() {
+// / and /learn/ (Learn) and /explore/ (Explore) are the same page in two
+// states, so each URL can be opened directly or reloaded: the build writes a
+// copy of index.html to learn/index.html and explore/index.html. Dev and
+// preview serve index.html there anyway (SPA fallback); they just need /learn
+// and /explore sent on to /learn/ and /explore/, as static hosts do.
+const ROUTES = ['learn', 'explore'];
+function viewRoutes() {
   const redirect = (req, res, next) => {
     const [path, query] = req.url.split(/\?(.*)/s);
-    if (!path.endsWith('/globe')) return next();
+    if (!ROUTES.some((r) => path.endsWith(`/${r}`))) return next();
     res.statusCode = 301;
     res.setHeader('Location', `${path}/${query ? `?${query}` : ''}`);
     res.end();
   };
   return {
-    name: 'globe-route',
+    name: 'view-routes',
     configureServer: (server) => void server.middlewares.use(redirect),
     configurePreviewServer: (server) => void server.middlewares.use(redirect),
     async writeBundle({ dir }) {
-      await mkdir(join(dir, 'globe'), { recursive: true });
-      await copyFile(join(dir, 'index.html'), join(dir, 'globe', 'index.html'));
+      for (const r of ROUTES) {
+        await mkdir(join(dir, r), { recursive: true });
+        await copyFile(join(dir, 'index.html'), join(dir, r, 'index.html'));
+      }
     },
   };
 }
 
 export default defineConfig({
-  plugins: [preloadData(), globeRoute()],
+  plugins: [preloadData(), viewRoutes()],
   server: {
     watch: {
       // The detail and province tiles (~23,000 files in public/, ~5,500 more
