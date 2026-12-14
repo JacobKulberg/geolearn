@@ -867,6 +867,15 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     }
     quiz();
     placeSheet();
+    // Finding a place: the map pulls back to show everywhere it could be,
+    // the continent or the whole world.
+    if (mode === 'find') {
+      map.lookAt(continentOf(name), { fit: true });
+      closeUp = true;
+    } else if (mode === 'find-hard') {
+      map.zoomOut();
+      closeUp = false;
+    }
     // Naming a place: it's lit up, and the map swings round and zooms in on
     // it, so tiny places are clear.
     if (mode === 'name' || mode === 'name-type') {

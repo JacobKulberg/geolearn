@@ -1259,12 +1259,11 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     invalidate();
   }
 
-  // How far the main landmass of c reaches from its focus point: as an angle
-  // (globe), and as half-spans in radians of longitude and Mercator y (flat).
-  // Only the polygon around the focus counts, so France fits metropolitan
-  // France rather than everything out to Réunion.
-  function extentOf(c) {
-    if (c.extent) return c.extent;
+  // The outer ring of the main landmass of c: only the polygon with the most
+  // area counts, so France is metropolitan France rather than everything out
+  // to Réunion.
+  function mainRing(c) {
+    if (c.ring) return c.ring;
     const g = c.f.geometry;
     const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
     let main = polys[0];
@@ -1273,27 +1272,41 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       const a = geoArea({ type: 'Polygon', coordinates });
       if (a > max) [max, main] = [a, coordinates];
     }
-    const [fl, fp] = c.focus;
+    return (c.ring = main[0]);
+  }
+
+  // How far the points of `rings` reach from `center`: as an angle (globe),
+  // and as half-spans in radians of longitude and Mercator y (flat).
+  function reach([fl, fp], rings) {
     const fy = mercY(clamp(fp, -85, 85));
     let ang = 0;
     let dx = 0;
     let dy = 0;
-    for (const p of main[0]) {
-      ang = Math.max(ang, geoDistance(c.focus, p));
-      dx = Math.max(dx, Math.abs(wrapLon(p[0] - fl)) * RAD);
-      dy = Math.max(dy, Math.abs(mercY(clamp(p[1], -85, 85)) - fy));
+    for (const ring of rings) {
+      for (const p of ring) {
+        ang = Math.max(ang, geoDistance([fl, fp], p));
+        dx = Math.max(dx, Math.abs(wrapLon(p[0] - fl)) * RAD);
+        dy = Math.max(dy, Math.abs(mercY(clamp(p[1], -85, 85)) - fy));
+      }
     }
-    return (c.extent = { ang, dx, dy });
+    return { ang, dx, dy };
   }
+
+  // How far the main landmass of c reaches from its focus point.
+  const extentOf = (c) => (c.extent ??= reach(c.focus, [mainRing(c)]));
 
   // The zoom at which c fits comfortably in the view the map is settling
   // into. Never below the default zoom, which already shows a whole hemisphere
   // or the whole map.
   // `share` is how much of the view it should fill.
   function fitK(c, share = 0.8) {
+    return fitExtent(extentOf(c), share);
+  }
+
+  // The same for any extent (see reach).
+  function fitExtent({ ang, dx, dy }, share = 0.8) {
     const vw = w - insetTarget;
     const vh = viewHTarget();
-    const { ang, dx, dy } = extentOf(c);
     if (mode === 'globe') {
       const room = (Math.min(vw, vh) / 2) * share;
       return Math.max(1, room / (radiusFor(vw, vh) * Math.sin(Math.max(1e-6, Math.min(ang, Math.PI / 2)))));
@@ -1319,7 +1332,16 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     const side = Math.min(w - insetTarget, viewHTarget());
     return side > 0 ? Math.min(0.6, Math.max(CLOSE_SHARE, CLOSE_MIN_PX / side)) : CLOSE_SHARE;
   };
-  const closeK = (c) => Math.min(fitK(c, closeShare()), (mode === 'globe' ? 1 : flatMinK()) * CLOSE_MAX);
+  // A long or mid-size place (Chile, Peru) a fifth of the view across is
+  // smaller than the default zoom already shows it, which left the close-up
+  // at the whole globe. So it's always at least CLOSE_MIN times the default
+  // zoom, unless that would no longer fit it in the view.
+  const CLOSE_MIN = 2;
+  const closeK = (c) => {
+    const base = mode === 'globe' ? 1 : flatMinK();
+    const k = Math.min(fitK(c, closeShare()), base * CLOSE_MAX);
+    return Math.max(k, Math.min(base * CLOSE_MIN, fitK(c, 0.85)));
+  };
 
   // Centers on c and, if it is zoomed in too far to show the whole country,
   // zooms out until it fits. It never zooms in: small countries stay small.
@@ -2016,14 +2038,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       invalidate();
     },
     // Swings round to the middle of a group of places (a continent), at the
-    // default zoom. Without `animate` it's just there.
-    lookAt(names, { animate = true } = {}) {
+    // default zoom, or with `fit` at whatever zoom fits their main landmasses
+    // (never further out than the default). Without `animate` it's just there.
+    lookAt(names, { animate = true, fit = false } = {}) {
       const set = new Set(names);
+      const group = countries.filter((c) => set.has(c.name));
       let x = 0;
       let y = 0;
       let z = 0;
-      for (const c of countries) {
-        if (!set.has(c.name)) continue;
+      for (const c of group) {
         const [lon, lat] = c.focus;
         x += Math.cos(lat * RAD) * Math.cos(lon * RAD);
         y += Math.cos(lat * RAD) * Math.sin(lon * RAD);
@@ -2031,7 +2054,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }
       if (!x && !y && !z) return;
       stopMotion();
-      flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1, { soft: true, instant: !animate });
+      const center = [Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD];
+      const k = fit ? fitExtent(reach(center, group.map(mainRing)), 0.9) : mode === 'globe' ? 1 : flatMinK();
+      flyToPoint(center, k, { soft: true, exact: fit, instant: !animate });
     },
     // A gentle move to a place, without selecting it. `close` zooms in on it
     // too (see closeK), and then `below` puts it that many pixels under the
