@@ -747,8 +747,20 @@ a:focus-visible {
 }
 .deck-pct { font: 500 11px var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
 .deck.done .deck-pct { color: var(--accent); }
-.deck-meta {
+.deck-sub {
+  display: flex;
   width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.deck-stars { display: flex; flex: none; gap: 1px; }
+.deck-stars svg { width: 10px; height: 10px; fill: var(--line); }
+.deck-stars svg.on { fill: var(--muted); }
+.deck[aria-pressed="true"] .deck-stars svg.on { fill: var(--accent); }
+.deck-meta {
+  min-width: 0;
+  flex: 1;
   font: 10px var(--mono);
   letter-spacing: -0.01em;
   color: var(--muted);

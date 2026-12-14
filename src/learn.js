@@ -275,6 +275,35 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     settings.set('decks', keys);
   }
 
+  // How hard each deck is, out of five: how many places, and how obscure.
+  const DIFFICULTY = {
+    'c:South America': 1,
+    'c:North America': 2,
+    'c:Oceania': 3,
+    'c:Europe': 3,
+    'c:Africa': 4,
+    'c:Asia': 4,
+    world: 5,
+  };
+  const STAR = 'M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3-4.6-4.4 6.3-.9z';
+  function stars(key) {
+    const n = DIFFICULTY[key];
+    if (!n) return null;
+    const wrap = el('span', { className: 'deck-stars', title: `Difficulty: ${n} of 5` });
+    wrap.setAttribute('aria-label', `Difficulty ${n} of 5`);
+    for (let i = 0; i < 5; i++) {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      if (i < n) svg.classList.add('on');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', STAR);
+      svg.append(path);
+      wrap.append(svg);
+    }
+    return wrap;
+  }
+
   // Each tile is made once and then updated in place, so picking one, or
   // progress, eases its border and bar rather than redrawing it.
   const tiles = new Map();
@@ -294,7 +323,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
           el('span', { className: 'deck-title' }, icon, titleOf(key)),
           el('b', { className: 'deck-pct' }),
         ),
-        el('span', { className: 'deck-meta' }),
+        el('span', { className: 'deck-sub' }, el('span', { className: 'deck-meta' }), stars(key)),
         bar(t),
       );
       if (art) b.prepend(art);
