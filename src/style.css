@@ -185,6 +185,38 @@ a:focus-visible {
 }
 .official[hidden] { display: none; }
 
+/* How to say the name, and a button that says it. */
+.say {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--muted);
+}
+.say[hidden] { display: none; }
+.say-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -8px 0;
+  color: var(--muted);
+  border-radius: 50%;
+}
+.say-btn .icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media (hover: hover) { .say-btn:hover { color: var(--fg); } }
+.say-btn:active { color: var(--fg); }
+
 .facts {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -1683,9 +1715,9 @@ html.no-cursor, html.no-cursor * { cursor: none !important; }
   }
   .info > .flag img { width: calc(var(--flag-h) * var(--r)); max-width: 36vw; }
   .info > h2 { grid-column: 2; align-self: end; }
-  .info > .official { grid-column: 2; align-self: start; }
-  /* With no official name to go under it, the name sits level with the flag. */
-  .info:has(> .official[hidden]) > h2 { grid-row: span 2; align-self: center; }
+  .info > .sub { grid-column: 2; align-self: start; }
+  /* With nothing to go under it, the name sits level with the flag. */
+  .info:has(> .sub > .say[hidden]):has(> .sub > .official[hidden]) > h2 { grid-row: span 2; align-self: center; }
   .info .facts { margin-top: 12px; }
 }
 @media (max-width: 360px) {

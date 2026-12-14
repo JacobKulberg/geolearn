@@ -10,7 +10,8 @@
     "data": "node scripts/build-data.mjs && node scripts/build-detail.mjs && node scripts/build-info.mjs && node scripts/build-admin.mjs",
     "admin": "node scripts/build-admin.mjs",
     "detail": "node scripts/build-detail.mjs",
-    "info": "node scripts/build-info.mjs"
+    "info": "node scripts/build-info.mjs",
+    "say": "uv run scripts/build-say.py"
   },
   "dependencies": {
     "d3-geo": "^3.1.2",

@@ -9,6 +9,7 @@ import { feature } from 'topojson-client';
 // cached across app releases; the build preloads it from index.html.
 import dataUrl from './data/world.json?url';
 import INFO from './data/info.json';
+import { sayFor, play } from './say.js';
 // Every flag in one file, so a flag shows the moment a place is picked.
 import flagsUrl from './data/flags.json?url';
 // State/province lines and capitals, drawn when a place is selected.
@@ -37,6 +38,9 @@ const infoFlagBox = $('#info-flag-box');
 const infoFlag = $('#info-flag');
 const infoName = $('#info-name');
 const infoOfficial = $('#info-official');
+const infoSay = $('#info-say');
+const infoSayText = $('#info-say-text');
+const infoSayBtn = $('#info-say-btn');
 const infoFacts = $('#info-facts');
 const toggleButtons = document.querySelectorAll('.toggle button, .proj button');
 const projSwitch = $('.proj');
@@ -470,6 +474,11 @@ function showInfo(name) {
   const official = facts?.official;
   infoOfficial.hidden = !official || official === name;
   infoOfficial.textContent = official ?? '';
+  const say = sayFor(name);
+  infoSay.hidden = !say;
+  infoSayText.textContent = say?.shown ?? '';
+  infoSayBtn.dataset.url = say?.url ?? '';
+  infoSayBtn.setAttribute('aria-label', `Say ${name}`);
   showFlag(name, facts);
 
   infoFacts.replaceChildren(...factNodes(name));
@@ -539,6 +548,7 @@ function showFlag(name, facts) {
 countryList.addEventListener('pointerover', (e) => warmFlag(e.target.closest('button[data-name]')?.dataset.name));
 
 $('#info-close').addEventListener('click', () => map.clearSelection());
+infoSayBtn.addEventListener('click', () => play(infoSayBtn.dataset.url));
 
 // ---------- offline cache ----------
 
