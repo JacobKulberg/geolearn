@@ -160,6 +160,30 @@ export function makeDrawer(E, N, D, A) {
     return Math.round(total / TAU);
   }
 
+  // A ring known to lie wholly in front (see detail.js): no horizon to cut
+  // it at, so its points are just walked, skipping those too close together.
+  function frontRing(ctx, idx) {
+    let p = idx[0];
+    let x = cx + R * E[p];
+    let y = cy - R * N[p];
+    ctx.moveTo(x, y);
+    let px = x;
+    let py = y;
+    for (let k = 1, m = idx.length; k < m; k++) {
+      p = idx[k];
+      x = cx + R * E[p];
+      y = cy - R * N[p];
+      const dx = x - px;
+      const dy = y - py;
+      if (dx * dx + dy * dy < MIN_STEP2) continue;
+      ctx.lineTo(x, y);
+      px = x;
+      py = y;
+    }
+    lx = px;
+    ly = py;
+  }
+
   // A polygon whose visible part wraps the rim (it contains the point
   // directly behind the globe) needs a rim circle added so the fill covers the
   // band between its edge and the horizon instead of the middle of the disc.
@@ -215,6 +239,7 @@ export function makeDrawer(E, N, D, A) {
       R = radius;
     },
     ring,
+    frontRing,
     polygon,
     line,
   };
@@ -396,6 +421,8 @@ export function createGlobeRenderer(topo) {
   // Merged land and the shared-border mesh are precomputed by build-data.
   const land = polygonsOf(topo.objects.land);
   const borders = topo.objects.borders.arcs.map(sequence);
+  // Lakes are filled as water over the land.
+  const lakes = polygonsOf(topo.objects.lakes);
   const countries = geoms.map(polygonsOf);
   const disputed = disputedGeoms.flatMap(polygonsOf);
   const rawLine = (i) => Int32Array.from({ length: len[i] }, (_, m) => start[i] + m);
@@ -431,6 +458,9 @@ export function createGlobeRenderer(topo) {
     },
     fillDisputed(ctx) {
       for (const poly of disputed) polygon(ctx, poly);
+    },
+    fillLakes(ctx) {
+      for (const poly of lakes) polygon(ctx, poly);
     },
     // Calls stroke(width) after building each area's stripes, so every area
     // gets its own stripe width.

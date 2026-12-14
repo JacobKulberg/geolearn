@@ -13,6 +13,8 @@
 //   other      places that are neither countries nor anyone's territory
 //              (Antarctica), hoverable
 //   land, landFlat, borders  merged fill and border mesh over everything
+//   lakes      Natural Earth 1:50m lakes, drawn as water over the land (the
+//              countries still cover them, so a lake hovers as its country)
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -91,6 +93,37 @@ for (const n of [...DISPUTED, ...NOT_COUNTRIES]) byName(n);
   features.push({ type: 'Feature', properties: { name: 'W. Sahara', part: true }, geometry: south });
 }
 
+// ---------- lakes ----------
+
+const NE = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson';
+async function loadNE(file) {
+  const path = new URL(`../.cache/${file}`, import.meta.url);
+  if (!existsSync(path)) {
+    mkdirSync(new URL('./', path), { recursive: true });
+    console.log(`downloading ${file}`);
+    const r = await fetch(`${NE}/${file}`);
+    if (!r.ok) throw new Error(`Natural Earth: HTTP ${r.status}`);
+    writeFileSync(path, Buffer.from(await r.arrayBuffer()));
+  }
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+const lakes = (await loadNE('ne_50m_lakes.geojson')).features
+  .filter((f) => f.geometry)
+  .map((f) => ({ type: 'Feature', properties: {}, geometry: windD3(f.geometry) }));
+
+// Outer rings clockwise and holes (islands) counter-clockwise, as d3 and the
+// globe renderer take them.
+function windD3(g) {
+  const fix = (rings) =>
+    rings.map((r, i) => {
+      const big = geoArea({ type: 'Polygon', coordinates: [r] }) > 2 * Math.PI;
+      return big === (i === 0) ? r.slice().reverse() : r;
+    });
+  if (g.type === 'Polygon') return { type: 'Polygon', coordinates: fix(g.coordinates) };
+  return { type: 'MultiPolygon', coordinates: g.coordinates.map(fix) };
+}
+
 // ---------- topology + simplification ----------
 
 const src = topology({ countries: { type: 'FeatureCollection', features } });
@@ -98,28 +131,47 @@ const before = src.arcs.reduce((n, a) => n + a.length, 0);
 const pre = presimplify(src, sphericalTriangleArea);
 // quantile() sorts weights descending, so this keeps the top `keep` fraction.
 const minWeight = quantile(pre, keep);
-let out = simplify(pre, minWeight);
-
 // Simplification can strip a tiny island down to a single point (Tuvalu,
 // Nauru and the Maldives vanished this way, and Monaco's coast too), or leave
 // a few points that wind the wrong way, which d3 then fills as the whole
 // globe minus the island. Keep every point of such rings and simplify again.
-for (let pass = 0; ; pass++) {
-  const broken = brokenRingArcs(out);
-  if (!broken.size) break;
-  if (pass === 3) throw new Error('could not repair simplified rings');
-  for (const i of broken) for (const p of pre.arcs[i]) p[2] = Infinity;
-  out = simplify(pre, minWeight);
+function simplifyRepaired(pre) {
+  let out = simplify(pre, minWeight);
+  for (let pass = 0; ; pass++) {
+    const broken = brokenRingArcs(out);
+    if (!broken.size) return out;
+    if (pass === 3) throw new Error('could not repair simplified rings');
+    for (const i of broken) for (const p of pre.arcs[i]) p[2] = Infinity;
+    out = simplify(pre, minWeight);
+  }
+}
+let out = simplifyRepaired(pre);
+
+// Lakes are simplified as much, but on their own, so the countries come out
+// the same with them as without. Their arcs go after the countries'.
+{
+  const water = simplifyRepaired(
+    presimplify(
+      topology({ lakes: { type: 'FeatureCollection', features: lakes } }),
+      sphericalTriangleArea,
+    ),
+  );
+  const off = out.arcs.length;
+  const shift = (refs) => (Array.isArray(refs) ? refs.map(shift) : refs < 0 ? ~(~refs + off) : refs + off);
+  out.objects.lakes = water.objects.lakes;
+  for (const g of water.objects.lakes.geometries) g.arcs = shift(g.arcs);
+  out.arcs.push(...water.arcs);
 }
 
 // Indices of the arcs making up any ring that is degenerate (fewer than three
 // distinct points) or, for an outer ring, wound inside out.
 function brokenRingArcs(topo) {
   const arcs = new Set();
-  for (const g of topo.objects.countries.geometries) {
+  const objects = Object.values(topo.objects).filter((o) => o.type === 'GeometryCollection');
+  for (const g of objects.flatMap((o) => o.geometries)) {
     // Antarctica wraps the pole, so its outer ring legitimately encloses more
     // than a hemisphere.
-    if (g.properties.name === 'Antarctica') continue;
+    if (g.properties?.name === 'Antarctica') continue;
     const polys = g.type === 'Polygon' ? [g.arcs] : g.type === 'MultiPolygon' ? g.arcs : [];
     const coords = feature(topo, g).geometry;
     const cpolys = coords.type === 'Polygon' ? [coords.coordinates] : coords.coordinates;
@@ -187,7 +239,6 @@ for (const owner of new Set(Object.values(TERRITORIES))) {
 // Natural Earth's full-precision 1:10m shapes (to about 10 m), not the
 // simplified ones above: for a place as small as Vatican City those are off
 // by a couple of kilometers, which puts its dot outside it.
-const NE = 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson';
 const NE_FILE = new URL('../.cache/ne_10m_admin_0_countries.geojson', import.meta.url);
 if (!existsSync(NE_FILE)) {
   mkdirSync(new URL('./', NE_FILE), { recursive: true });
@@ -241,6 +292,7 @@ for (const [i, g] of shown.entries()) {
 // Land and borders cover everything, counted or not. Western Sahara's two
 // halves are compared by name, so no border is drawn between them.
 const everything = { type: 'GeometryCollection', geometries: all };
+const lakeGeoms = out.objects.lakes.geometries;
 out.objects = {
   countries: { type: 'GeometryCollection', geometries: countries },
   disputed: { type: 'GeometryCollection', geometries: disputed },
@@ -249,6 +301,7 @@ out.objects = {
   land: mergeArcs(out, all),
   landFlat: mergeArcs(out, all.filter((g) => !isAntarctica(g))),
   borders: meshArcs(out, everything, (a, b) => a !== b && nameOf(a) !== nameOf(b)),
+  lakes: { type: 'MultiPolygon', arcs: lakeGeoms.flatMap((g) => (g.type === 'Polygon' ? [g.arcs] : g.type === 'MultiPolygon' ? g.arcs : [])) },
 };
 
 // Centroid of the largest polygon, so France centers on France rather than

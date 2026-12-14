@@ -84,6 +84,7 @@ export function createMorphRenderer(topo) {
     });
   const land = shapeOf(topo.objects.landFlat);
   const borders = topo.objects.borders.arcs.map(addSeq);
+  const lakes = shapeOf(topo.objects.lakes);
   // Every hoverable shape, in the order map.js and globe.js index them.
   const { countries: cs, disputed: ds, territories: ts, other: os } = topo.objects;
   const shapes = [...cs.geometries, ...ds.geometries, ...ts.geometries, ...os.geometries].map(shapeOf);
@@ -353,6 +354,9 @@ export function createMorphRenderer(topo) {
     },
     strokeBorders(ctx, copy = 0) {
       for (const s of borders) strokeSeq(ctx, s, copy);
+    },
+    fillLakes(ctx, copy = 0) {
+      fillPolys(ctx, lakes, copy);
     },
     strokeGraticule(ctx) {
       for (const s of parallels.concat(meridians)) strokeSeq(ctx, s, 0);

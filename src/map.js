@@ -14,6 +14,7 @@ import { createFlatPaths } from './flat.js';
 import { createMorphRenderer } from './morph.js';
 import { hatchAreas } from './hatch.js';
 import { createDetail } from './detail.js';
+import { createFlatGL } from './flatgl.js';
 
 export const BG = '#101211';
 // Idle spin, in degrees of longitude per millisecond.
@@ -35,6 +36,9 @@ const TAP_SLOP = 6;
 // Islands and microstates (marked by build-data) smaller than this on screen
 // (CSS px) get a dot so they can be seen and clicked. The dot hides again once zooming in makes the shape big enough.
 const DOT_BELOW = 10;
+// ...and fades out as the shape grows from this size to DOT_BELOW, so it
+// never blinks out.
+const DOT_FADE_FROM = 6;
 const DOT_R = 5;
 // Clicks and hovers this close to a dot's center pick it. Touch gets more room.
 // The tight radius covers the drawn dot and always wins; the wide one only
@@ -82,15 +86,20 @@ const INTRO_MS = 1100;
 // covered in them.
 const DOTS_FULL_K = 0.6;
 const GLOBE_MIN_K = 0.6;
+// Mouse-wheel zooms ease in with this time constant; a wheel event with a
+// |deltaY| of at least WHEEL_NOTCH is taken as a notch (trackpads send
+// smaller ones).
+const WHEEL_EASE_MS = 70;
+const WHEEL_NOTCH = 50;
 // How far in the map zooms, in CSS pixels per degree: about 100 m a pixel,
-// the most 1:10m data can show, and about 4 m a pixel where there's
+// the most 1:10m data can show, and about 1 m a pixel where there's
 // street-level detail (around small places like Vatican City and Tuvalu; see
-// detail.js).
+// detail.js), so Tuvalu's smallest islets fill a good part of the screen.
 const MAX_PX = 1000;
-const STREET_MAX_PX = 30000;
+const STREET_MAX_PX = 120000;
 // Caps on the zoom factor itself, past anything the limits above allow.
-const GLOBE_MAX_K = 20000;
-const FLAT_MAX_K = 20000;
+const GLOBE_MAX_K = 100000;
+const FLAT_MAX_K = 100000;
 // Opening into Mercator, the globe grows over the first MORPH_ZOOM_END of
 // MORPH_MS and unfolds from MORPH_FOLD_START on; going home runs it backwards,
 // so it folds up and then shrinks.
@@ -112,7 +121,24 @@ function inBounds([[w, s], [e, n]], [lon, lat]) {
 
 // `intro` starts on the home page's small spinning globe (see setIntro).
 export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, intro = false, onHover, onSelect }) {
-  const ctx = canvas.getContext('2d');
+  const screenCtx = canvas.getContext('2d');
+  // What's drawn to: the screen, or while the map fades from one level of
+  // detail to the next, `under` for the outgoing level (see render()).
+  let ctx = screenCtx;
+  const under = document.createElement('canvas');
+  const underCtx = under.getContext('2d');
+  // The flat map's fills go to a WebGL canvas under this one when they can
+  // (see flatgl.js), which then only draws lines and dots over them.
+  const glCanvas = document.createElement('canvas');
+  glCanvas.setAttribute('aria-hidden', 'true');
+  glCanvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100dvh;display:block;pointer-events:none';
+  canvas.before(glCanvas);
+  const gl = createFlatGL(glCanvas);
+  // Which GL drawing a renderFlat() call is for ('main', 'under' or null),
+  // and whether this frame's main and under passes went through GL.
+  let glPass = null;
+  let glMain = false;
+  let glUnder = false;
   const labelFont = `600 12px ${getComputedStyle(document.documentElement).getPropertyValue('--font').trim() || 'sans-serif'}`;
   // Bounds and focus points are precomputed by build-data; GeoJSON features
   // are only decoded for countries that actually get hit-tested.
@@ -164,6 +190,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     (flatShapes ??= {
       land: getFlatPaths().polygons(topo.objects.landFlat),
       borders: getFlatPaths().lines(topo.objects.borders),
+      lakes: getFlatPaths().polygons(topo.objects.lakes),
       disputed: topo.objects.disputed.geometries.reduce((path, g) => {
         path.addPath(getFlatPaths().polygons(g));
         return path;
@@ -345,6 +372,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // How far along the current fly-to is, 0 to 1.
   let flight = 1;
   let inertia = null;
+  // A mouse-wheel zoom easing in: the log of the zoom it heads for, and the
+  // screen point that stays put.
+  let wheelZoom = null;
   let needsRender = true;
   let raf = 0;
   let last = 0;
@@ -446,21 +476,65 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   // ---------- rendering ----------
 
+  // The level of detail the screen shows (-1 for world.json), and while it
+  // changes, the fade from the one before: { from, t0 }. A new level is
+  // drawn at once, with the old one drawn over it fading out, so coastlines
+  // sharpening and islands and lakes coming in as the map zooms never jump.
+  let shownLevel = -1;
+  let levelFade = null;
+  const LEVEL_FADE_MS = 260;
+
   function render() {
     needsRender = false;
     detail.beginFrame();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = BG;
-    ctx.fillRect(0, 0, w, h);
     paintFrame();
-    if (morph) renderMorph();
-    else if (mode === 'globe') renderGlobe();
-    else renderFlat();
-    // A color still fading needs the next frame too.
-    if (painting) {
+    glMain = glUnder = false;
+    glPass = 'main';
+    drawView(screenCtx);
+    glPass = null;
+    let underAlpha = null;
+    const level = morph ? -1 : detail.drawnLevel();
+    const now = performance.now();
+    if (level !== shownLevel) {
+      levelFade = morph || reducedMotion ? null : { from: shownLevel, t0: now };
+      shownLevel = level;
+    }
+    if (levelFade) {
+      const t = (now - levelFade.t0) / LEVEL_FADE_MS;
+      if (t >= 1) levelFade = null;
+      else {
+        underAlpha = 1 - easeInOut(t);
+        detail.setOverride(levelFade.from);
+        glPass = glMain ? 'under' : null;
+        drawView(underCtx);
+        glPass = null;
+        detail.setOverride(null);
+        ctx = screenCtx;
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = underAlpha;
+        ctx.drawImage(under, 0, 0);
+        ctx.restore();
+      }
+    }
+    if (glMain) gl.present(glUnder ? underAlpha : null);
+    // A color or a level of detail still fading needs the next frame too.
+    if (painting || levelFade) {
       needsRender = true;
       schedule();
     }
+  }
+
+  function drawView(target) {
+    ctx = target;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = BG;
+    // The flat map fills its own background (or clears it to show GL's).
+    if (morph || mode === 'globe') ctx.fillRect(0, 0, w, h);
+    if (morph) renderMorph();
+    else if (mode === 'globe') renderGlobe();
+    else renderFlat();
+    ctx = screenCtx;
   }
 
   function renderGlobe() {
@@ -497,6 +571,14 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       ctx.fillStyle = color;
       ctx.fill();
     }
+
+    // Lakes go over the places' colors: the places still cover them, so a
+    // lake is hovered and picked as the country it's in.
+    ctx.beginPath();
+    if (dt) for (const t of dt) t.fillLakes(ctx);
+    else globeRenderer.fillLakes(ctx);
+    ctx.fillStyle = BG;
+    ctx.fill();
 
     const rvs = revealsNow();
     for (const rv of rvs) {
@@ -553,7 +635,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // Before the first resize the canvas has no size, and W = 0 would make the
     // tiling loops below spin forever.
     if (!(W > 0)) return;
-    const { land: landPath, borders, disputed, hatch } = flatGeometry();
+    const { land: landPath, borders, disputed, hatch, lakes } = flatGeometry();
     // Lines of a country across the antimeridian (Russia, Fiji) may be
     // unwrapped onto the other side of the world from its shape, so they are
     // also tried one world over in both directions.
@@ -563,14 +645,30 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       .filter((d) => d.rvLines.length);
 
     // Draw one copy of the world per period that intersects the viewport.
-    // Shapes crossing the antimeridian spill up to ~20° past a copy's edge, so
-    // copies just outside the viewport are drawn too.
+    // world.json's shapes crossing the antimeridian spill up to ~20° past a
+    // copy's edge, so copies within that much of the viewport are drawn too.
+    // (Detail tiles stop at ±180°, where the next copy takes over.)
     const spill = W / 18;
-    let x = flat.cx;
-    while (x - W / 2 - spill > 0) x -= W;
-    while (x + W / 2 + spill <= 0) x += W;
-    for (; x - W / 2 - spill < w; x += W) {
-      const dt = flatDetail(x, s);
+    let x0 = flat.cx;
+    while (x0 - W / 2 - spill > 0) x0 -= W;
+    if (x0 - W / 2 > 0) x0 -= W;
+    while (x0 + W / 2 + spill <= 0) x0 += W;
+    const copies = [];
+    for (let x = x0; x - W / 2 - spill < w; x += W) copies.push([x, flatDetail(x, s)]);
+
+    // Fills through GL only where every copy has its tiles (world.json's
+    // paths are drawn by the 2D canvas, as before the tiles arrive).
+    const viaGL = !!(glPass && gl?.ok && copies.every(([, dt]) => dt));
+    if (viaGL) {
+      ctx.clearRect(0, 0, w, h);
+      gl.begin(glPass, parseHex(BG));
+      if (glPass === 'main') glMain = true;
+      else glUnder = true;
+    } else {
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    for (const [x, dt] of copies) {
       // world.json is drawn in this copy's map space; detail tiles each
       // relative to their own corner (see detail.js), so street-level zooms
       // don't run out of canvas precision.
@@ -604,8 +702,33 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         }
       };
 
+      if (viaGL) {
+        // [fan, first, count, s, e, f] for each tile's part `range(fan)`.
+        const items = (range) =>
+          dt.map((t) => {
+            const fan = t.fan();
+            const [first, count] = range(fan) ?? [0, 0];
+            return [fan, first, count, s, x + s * t.origin[0], flat.cy + s * t.origin[1]];
+          });
+        gl.fill(items((f) => [0, f.land]), parseHex(land), w, h);
+        for (const [cs, color] of paintGroups) {
+          const list = [];
+          for (const t of dt) {
+            const fan = t.fan();
+            for (const c of cs) {
+              const r = fan.shapes.get(c.index);
+              if (r) list.push([fan, r[0], r[1], s, x + s * t.origin[0], flat.cy + s * t.origin[1]]);
+            }
+          }
+          gl.fill(list, parseHex(color), w, h);
+        }
+        gl.fill(items((f) => f.lakes), parseHex(BG), w, h);
+      }
+
       ctx.fillStyle = land;
-      if (dt) {
+      if (viaGL) {
+        // Filled above.
+      } else if (dt) {
         for (const t of dt) {
           tileSpace(t);
           ctx.fill(t.land);
@@ -615,13 +738,27 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         ctx.fill(landPath);
       }
 
-      for (const [cs, color] of paintGroups) {
+      for (const [cs, color] of viaGL ? [] : paintGroups) {
         ctx.fillStyle = color;
         if (dt) for (const c of cs) fillShape(c);
         else {
           copySpace();
           ctx.fill(flatGroupPath(cs));
         }
+      }
+
+      ctx.fillStyle = BG;
+      if (viaGL) {
+        // Filled above.
+      } else if (dt) {
+        for (const t of dt) {
+          if (!t.lakes) continue;
+          tileSpace(t);
+          ctx.fill(t.lakes);
+        }
+      } else {
+        copySpace();
+        ctx.fill(lakes);
       }
 
       // Province lines are traced in CSS pixels, computed in double precision.
@@ -885,7 +1022,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // ---------- dots for tiny shapes ----------
 
   // Screen positions of every shape currently too small to see, as
-  // [country, x, y]. On the flat map a dot is listed once per world copy.
+  // [country, x, y, size] (the shape's size on screen, px). On the flat map a
+  // dot is listed once per world copy.
   function visibleDots() {
     const out = [];
     const proj = projection();
@@ -896,7 +1034,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         if (!c.dot || c.size * pxPerDeg >= DOT_BELOW) continue;
         if (geoDistance(c.focus, center) > Math.PI / 2 - 0.01) continue;
         const [x, y] = proj(c.focus);
-        out.push([c, x, y]);
+        out.push([c, x, y, c.size * pxPerDeg]);
       }
       return out;
     }
@@ -906,11 +1044,12 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     for (const c of countries) {
       if (!c.dot) continue;
       // Mercator stretches shapes by 1 / cos(latitude).
-      if ((c.size * basePx) / Math.cos(c.focus[1] * RAD) >= DOT_BELOW) continue;
+      const size = (c.size * basePx) / Math.cos(c.focus[1] * RAD);
+      if (size >= DOT_BELOW) continue;
       let [x, y] = proj(c.focus);
       if (y < -DOT_HIT || y > h + DOT_HIT) continue;
       x -= Math.ceil((x + DOT_HIT) / W) * W;
-      for (x += W; x < w + DOT_HIT; x += W) out.push([c, x, y]);
+      for (x += W; x < w + DOT_HIT; x += W) out.push([c, x, y, size]);
     }
     return out;
   }
@@ -919,7 +1058,10 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     if (!scale) return;
     ctx.lineWidth = 1.5 * scale;
     ctx.strokeStyle = BG;
-    for (const [c, x, y] of dots) {
+    for (const [c, x, y, size] of dots) {
+      const fade = 1 - smoothstep(DOT_FADE_FROM, DOT_BELOW, size);
+      if (fade <= 0) continue;
+      ctx.globalAlpha = fade;
       const lit = c === selected ? colors.selected : c === wrong ? colors.wrong : null;
       // Lit, a dot grows by a pixel as its color fades in.
       const f = paint.get(c);
@@ -934,13 +1076,13 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
         ctx.arc(x, y, (DOT_R + 6) * scale, 0, 2 * Math.PI);
         ctx.strokeStyle = lit;
         ctx.lineWidth = 2 * scale;
-        ctx.globalAlpha = grow;
+        ctx.globalAlpha = grow * fade;
         ctx.stroke();
-        ctx.globalAlpha = 1;
         ctx.lineWidth = 1.5 * scale;
         ctx.strokeStyle = BG;
       }
     }
+    ctx.globalAlpha = 1;
   }
 
   function dotAt(x, y, radius) {
@@ -1009,6 +1151,15 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     }
     if (leaving || (reveal?.t0 != null && !reducedMotion && now - reveal.t0 < reveal.end)) {
       needsRender = active = true;
+    }
+    if (wheelZoom) {
+      const k0 = currentK();
+      const left = wheelZoom.to - Math.log(k0);
+      const step = Math.abs(left) < 0.002 ? left : left * (1 - Math.exp(-(dt || 16) / WHEEL_EASE_MS));
+      zoomTo(Math.exp(Math.log(k0) + step), wheelZoom.at);
+      // Done, or held at a limit.
+      if (step === left || currentK() === k0) wheelZoom = null;
+      active = true;
     }
     if (inertia) {
       pan(inertia.vx * dt, inertia.vy * dt);
@@ -1410,6 +1561,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }, color);
     }
 
+    fill((k) => m.fillLakes(ctx, k), BG);
+
     const rvs = revealsNow();
     for (const rv of rvs) {
       if (!rv.lines.length) continue;
@@ -1458,10 +1611,11 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     for (const c of countries) {
       if (!c.dot) continue;
       const stretch = 1 + (1 / Math.cos(c.focus[1] * RAD) - 1) * fold;
-      if (c.size * basePx * stretch >= DOT_BELOW) continue;
+      const size = c.size * basePx * stretch;
+      if (size >= DOT_BELOW) continue;
       for (let k = -copies; k <= copies; k++) {
         const pt = m.point(c.focus[0], c.focus[1], k);
-        if (pt) dots.push([c, pt[0], pt[1]]);
+        if (pt) dots.push([c, pt[0], pt[1], size]);
       }
     }
     drawDots(dots, morph.intro ? fold : 1);
@@ -1482,6 +1636,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     spinning = false;
     anim = null;
     inertia = null;
+    wheelZoom = null;
   }
 
   // ---------- hit testing ----------
@@ -1682,6 +1837,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     (e) => {
       e.preventDefault();
       if (introBusy()) return;
+      const easing = wheelZoom;
       stopMotion();
       // Sideways trackpad scrolls (and shift+wheel) pan the map horizontally.
       // Go by the dominant axis so a slightly diagonal swipe doesn't also zoom.
@@ -1692,7 +1848,20 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }
       // Trackpad pinches arrive as ctrl+wheel with small deltas.
       const unit = e.deltaMode === 1 ? 0.05 : e.ctrlKey ? 0.01 : 0.0015;
-      zoomTo(currentK() * Math.exp(-e.deltaY * unit), local(e));
+      const at = local(e);
+      // A trackpad sends a stream of small steps, which already move
+      // smoothly; a mouse wheel's notches (a 14% jump each) are eased in,
+      // and a notch while one is easing adds to where it's heading.
+      const notch = e.deltaMode !== 0 || (!e.ctrlKey && Math.abs(e.deltaY) >= WHEEL_NOTCH);
+      if (!notch || reducedMotion) {
+        zoomTo(currentK() * Math.exp(-e.deltaY * unit), at);
+        return;
+      }
+      const from = easing ? easing.to : Math.log(currentK());
+      const [lo, hi] = mode === 'globe' ? [GLOBE_MIN_K, GLOBE_MAX_K] : [flatMinK(), FLAT_MAX_K];
+      const k = clamp(zoomLimit(Math.exp(from - e.deltaY * unit), at), lo, hi);
+      wheelZoom = { to: Math.log(k), at };
+      schedule();
     },
     { passive: false },
   );
@@ -1707,6 +1876,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     dpr = Math.min(window.devicePixelRatio || 1, dprMax);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
+    under.width = canvas.width;
+    under.height = canvas.height;
+    gl?.resize(canvas.width, canvas.height);
     if (!flatReady) {
       centerFlatOn([12, 20]);
       flatReady = true;

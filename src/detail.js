@@ -1,12 +1,11 @@
-// Zoomed-in detail: Natural Earth 1:10m shapes and borders in tiles (built by
-// scripts/build-detail.mjs into public/detail/).
+// The map's shapes at every zoom: Natural Earth 1:10m shapes, borders and
+// lakes in tiles (built by scripts/build-detail.mjs into public/detail/).
 //
-// world.json is light enough to draw the whole world every frame, but looks
-// coarse up close. Past each level's zoom threshold the map draws these tiles
-// instead: only the ones in view are downloaded, decoded and drawn, and every
-// level is thinned to what its zooms can show, so a frame costs about the same
-// at any zoom. Until every tile in view has arrived, the map keeps drawing
-// the level below (or world.json), so nothing ever blinks out.
+// Each level is thinned to what its zooms can show, and only the tiles in
+// view are downloaded, decoded and drawn, so a frame costs about the same at
+// any zoom. Until every tile in view has arrived, the map keeps drawing the
+// level below (or world.json, which stands in before any have), so nothing
+// ever blinks out; map.js fades from one level to the next.
 //
 // The deepest levels (street-level OpenStreetMap data) only exist in and
 // around small places like Vatican City and Tuvalu; elsewhere the view stays
@@ -14,6 +13,7 @@
 
 import INDEX from './data/detail.json';
 import { makeDrawer } from './globe.js';
+import { buildFan } from './flatgl.js';
 
 const RAD = Math.PI / 180;
 const MAX_LAT = 89;
@@ -27,8 +27,7 @@ const KEEP = 400;
 // level's zoom, which is just enough to see: switching right there makes the
 // coastlines visibly sharpen. So the map switches to a finer level from this
 // fraction of its zoom, while the coarser one's error is still well under a
-// pixel. (Not for the first level: below it world.json is far cheaper to
-// draw.)
+// pixel.
 const LEAD = 0.55;
 // Tiles of the next level are fetched ahead from this fraction of the zoom it
 // is switched to at, so crossing the threshold usually finds them ready.
@@ -38,7 +37,7 @@ const PREFETCH = 0.7;
 const RETRY_MS = 15000;
 
 const mercY = (lat) => -Math.log(Math.tan(Math.PI / 4 + (Math.max(-MAX_LAT, Math.min(MAX_LAT, lat)) * RAD) / 2));
-const EMPTY = { empty: true, shapes: [], borders: [] };
+const EMPTY = { empty: true, shapes: [], borders: [], lakes: [] };
 
 // `disputed` lists the shape indices drawn hatched. `onLoad` runs whenever a
 // tile arrives, so the map can redraw with it.
@@ -49,8 +48,8 @@ export function createDetail({ disputed, onLoad }) {
   let prevPx = 0;
   const levels = INDEX.levels.map(({ minPx: built, tile, margin, has, cover }, li) => {
     // The coarse levels are closer together than 1 / LEAD: each still gets a
-    // range of its own.
-    const minPx = li ? Math.max(built * LEAD, prevPx * 1.5) : built;
+    // range of its own. The first is drawn at every zoom below the next.
+    const minPx = li ? Math.max(built * LEAD, prevPx * 1.5) : 0;
     prevPx = minPx;
     const nx = Math.round(360 / tile);
     const ny = Math.round(180 / tile);
@@ -152,7 +151,14 @@ export function createDetail({ disputed, onLoad }) {
     queue = new Map();
   }
 
-  function decode({ s, b }, lv, tx, ty) {
+  // A level to draw in place of the one the zoom calls for (the one the map
+  // is fading out of, see map.js), or null. Nothing is fetched for it: if
+  // its tiles are gone, a shallower level stands in.
+  let override = null;
+  // The level the last view was drawn with, -1 for world.json.
+  let drawn = -1;
+
+  function decode({ s, b, l = [] }, lv, tx, ty) {
     const ring = (enc) => {
       const out = new Float64Array(enc.length);
       for (let i = 0, x = 0, y = 0; i < enc.length; i += 2) {
@@ -178,7 +184,7 @@ export function createDetail({ disputed, onLoad }) {
     });
     // The tile's south-west corner, which flat paths are drawn relative to.
     const origin = [-180 + tx * lv.tile, -90 + ty * lv.tile];
-    return { shapes, borders: b.map(ring), origin, flat: null, globe: null };
+    return { shapes, borders: b.map(ring), lakes: l.map(ring), origin, flat: null, globe: null };
   }
 
   // ---------- choosing tiles ----------
@@ -196,8 +202,9 @@ export function createDetail({ disputed, onLoad }) {
   // Missing tiles of the wanted level (and of the next one, close to its
   // threshold) are queued.
   function choose(px, cover) {
-    const target = levelFor(px);
-    const next = levels[target + 1];
+    const fetching = override === null;
+    const target = fetching ? levelFor(px) : override;
+    const next = fetching && levels[target + 1];
     const ahead = next && px >= next.minPx * PREFETCH && cover(next);
     if (ahead && ahead.every(([tx, ty]) => next.covered(tx, ty))) for (const [tx, ty] of ahead) want(next, tx, ty, 0);
     for (let li = target; li >= 0; li--) {
@@ -211,16 +218,18 @@ export function createDetail({ disputed, onLoad }) {
         const t = get(lv, tx, ty);
         if (t === null) {
           complete = false;
-          if (li !== target) break;
+          if (li !== target || !fetching) break;
           want(lv, tx, ty, 1);
         } else if (!t.empty) out.push(t);
       }
       if (complete) {
         pump();
+        drawn = li;
         return { level: li, tiles: out };
       }
     }
     pump();
+    drawn = -1;
     return null;
   }
 
@@ -286,12 +295,23 @@ export function createDetail({ disputed, onLoad }) {
     }
     const borders = new Path2D();
     for (const l of t.borders) add(borders, l);
+    // Lakes, or null where the tile has none.
+    const lakes = t.lakes.length ? new Path2D() : null;
+    for (const r of t.lakes) add(lakes, r);
+    let fan = null;
+    const point = (r, i, xy) => {
+      xy[0] = r[2 * i] * k - ox;
+      xy[1] = mercY(r[2 * i + 1]) * scale - oy;
+    };
     return (t.flat = {
       origin: [ox, oy],
       land,
       borders,
+      lakes,
       disputed: disputedPath,
       shape: (i) => byShape.get(i) ?? null,
+      // The same shapes and lakes as triangles, for flatgl.js.
+      fan: () => (fan ??= buildFan(t.shapes, t.lakes, point)),
     });
   }
 
@@ -309,6 +329,7 @@ export function createDetail({ disputed, onLoad }) {
     let n = 0;
     for (const s of t.shapes) for (const r of s.rings) n += r.length / 2;
     for (const l of t.borders) n += l.length / 2;
+    for (const r of t.lakes) n += r.length / 2;
     const X = new Float64Array(n);
     const Y = new Float64Array(n);
     const Z = new Float64Array(n);
@@ -326,19 +347,66 @@ export function createDetail({ disputed, onLoad }) {
       }
       return idx;
     };
-    const shapes = t.shapes.map(({ i, rings }) => ({ i, rings: rings.map(indices) }));
-    const borders = t.borders.map(indices);
+    // Each ring or line with the cap of the sphere it lies in (center c,
+    // angular radius r), so the ones off the screen, round the back or too
+    // small to see can be skipped without going through their points.
+    const piece = (r) => {
+      const idx = indices(r);
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      for (const i of idx) {
+        cx += X[i];
+        cy += Y[i];
+        cz += Z[i];
+      }
+      const m = Math.hypot(cx, cy, cz) || 1;
+      cx /= m;
+      cy /= m;
+      cz /= m;
+      let dot = 1;
+      for (const i of idx) dot = Math.min(dot, cx * X[i] + cy * Y[i] + cz * Z[i]);
+      return { idx, c: [cx, cy, cz], r: Math.acos(Math.max(-1, dot)) };
+    };
+    const shapes = t.shapes.map(({ i, rings }) => ({ i, rings: rings.map(piece) }));
+    const borders = t.borders.map(piece);
+    const lakes = t.lakes.map(piece);
     const E = new Float64Array(n);
     const N = new Float64Array(n);
     const D = new Float64Array(n);
     const A = new Float64Array(n);
     const draw = makeDrawer(E, N, D, A);
     const byShape = new Map(shapes.filter((s) => s.i >= 0).map((s) => [s.i, s.rings]));
+    // This frame's view, for culling (see project()).
+    let v = null;
+    // 0 if it needn't be drawn, 2 if it's wholly in front, 1 otherwise.
+    const shows = ({ c: [x0, y0, z0], r }) => {
+      const { sl, cl, sp, cp, x, y, radius, w, h } = v;
+      // Under a quarter of a pixel across: it couldn't be seen.
+      if (radius * r < 0.125) return 0;
+      const d = cp * cl * x0 + cp * sl * y0 + sp * z0;
+      const fromFront = Math.acos(Math.max(-1, Math.min(1, d)));
+      if (fromFront - r > Math.PI / 2) return 0;
+      const e = -sl * x0 + cl * y0;
+      const nn = -sp * cl * x0 - sp * sl * y0 + cp * z0;
+      // The orthographic projection never stretches distances.
+      const m = radius * Math.min(r, Math.PI / 2);
+      const sx = x + radius * e;
+      const sy = y - radius * nn;
+      if (sx + m < 0 || sx - m > w || sy + m < 0 || sy - m > h) return 0;
+      // A margin for the points between the cap's center and its edge.
+      return fromFront + r < Math.PI / 2 - 0.01 ? 2 : 1;
+    };
     const fill = (ctx, rings) => {
-      for (const r of rings) draw.ring(ctx, r, false);
+      for (const r of rings) {
+        const s = shows(r);
+        if (s === 2) draw.frontRing(ctx, r.idx);
+        else if (s) draw.ring(ctx, r.idx, false);
+      }
     };
     return (t.globe = {
-      project(sl, cl, sp, cp, x, y, radius) {
+      project(sl, cl, sp, cp, x, y, radius, w, h) {
+        v = { sl, cl, sp, cp, x, y, radius, w, h };
         draw.view(x, y, radius);
         const nx = -sp * cl;
         const ny = -sp * sl;
@@ -369,7 +437,10 @@ export function createDetail({ disputed, onLoad }) {
         for (const s of shapes) if (disputedSet.has(s.i)) fill(ctx, s.rings);
       },
       strokeBorders(ctx) {
-        for (const l of borders) draw.line(ctx, l);
+        for (const l of borders) if (shows(l)) draw.line(ctx, l.idx);
+      },
+      fillLakes(ctx) {
+        fill(ctx, lakes);
       },
     });
   }
@@ -394,7 +465,7 @@ export function createDetail({ disputed, onLoad }) {
     if (!r) return null;
     return r.tiles.map((t) => {
       const g = globeData(t);
-      g.project(sl, cl, sp, cp, x, y, radius);
+      g.project(sl, cl, sp, cp, x, y, radius, w, h);
       return g;
     });
   }
@@ -436,7 +507,17 @@ export function createDetail({ disputed, onLoad }) {
   // their dot should go (world.json's `focus` comes from a coarser one).
   const focus = INDEX.focus ?? [];
 
-  return { beginFrame, levelFor, flat, globe, shapeAt, streetLevelAt, focus };
+  return {
+    setOverride: (li) => (override = li),
+    drawnLevel: () => drawn,
+    beginFrame,
+    levelFor,
+    flat,
+    globe,
+    shapeAt,
+    streetLevelAt,
+    focus,
+  };
 }
 
 function unitVec(lon, lat) {

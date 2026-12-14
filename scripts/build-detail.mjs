@@ -23,11 +23,13 @@
 //                     (inclusive), and list `has` as delta-encoded tile
 //                     numbers (x · rows + y) instead. `focus` lists
 //                     [shape, lon, lat]: where small places' dots go
-//   public/detail/L<n>/<x>_<y>.json  one tile: { s: [[shape, ring, ...], ...], b: [line, ...] }
+//   public/detail/L<n>/<x>_<y>.json  one tile: { s: [[shape, ring, ...], ...], b: [line, ...],
+//                     l: [ring, ...] }
 //     shape   index into world.json's shapes (countries, disputed,
 //             territories, other: the order map.js uses), or -1 for land
 //             that is none of them
-//     ring    a closed ring, line an open border line, both as delta-encoded
+//     b, l    borders and lakes; l is left out when empty
+//     ring    a closed ring, line an open line, both as delta-encoded
 //             [lon, lat, dlon, dlat, ...] in units of 1e-5 degrees
 // Tiles with nothing in them are not written.
 
@@ -49,8 +51,7 @@ const CACHE = new URL('../.cache/', import.meta.url);
 const OUT = new URL('../public/detail/', import.meta.url);
 const hash = createHash('sha256');
 
-// Zoom is measured in CSS pixels per degree. Below the first level the app
-// draws world.json. Each level's points are thinned until the largest removed
+// Zoom is measured in CSS pixels per degree. Each level's points are thinned until the largest removed
 // detail is about a pixel at the top of its range (the next level's minPx),
 // and are at most `step` degrees apart so the globe draws long straight
 // borders as curves. Tiles overlap their neighbors by `margin` degrees, a
@@ -59,7 +60,13 @@ const hash = createHash('sha256');
 // zoom, so little is projected that ends up off screen.
 // (A chord of θ radians on a globe of radius R px bows R·θ²/8 px from the
 // arc, so `step` keeps that under half a pixel at each level's deepest zoom.)
+// The first two cover the zooms world.json used to be drawn at (the globe as
+// it first opens), so the map is drawn from the same 1:10m shapes at every
+// zoom and never changes source as it zooms; world.json only stands in until
+// they arrive.
 const LEVELS = [
+  { minPx: 4, tile: 90, step: 3 },
+  { minPx: 8, tile: 45, step: 2.5 },
   { minPx: 16, tile: 30, step: 2 },
   { minPx: 26, tile: 20, step: 1.5 },
   { minPx: 45, tile: 10, step: 1 },
@@ -254,8 +261,9 @@ const index = [];
 // level's grid), only tiles inside it are written and the level lists them
 // sparsely: elsewhere the app uses the level above.
 // The last level is thinned for `finalPx` (0: keep every point). With
-// `dropTiny`, rings too small to see at a level are left out of it.
-function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false } = {}) {
+// `dropTiny`, rings too small to see at a level are left out of it. `water`
+// is a presimplified topology of lakes (see below).
+function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false, water = null } = {}) {
   for (const [k, { minPx, tile, step }] of levels.entries()) {
     const li = index.length;
     const next = levels[k + 1];
@@ -265,8 +273,10 @@ function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false 
     const margin = Math.ceil((1.5 / minPx) * 1e5) / 1e5;
     // Rings smaller than about half a pixel at the level's lowest zoom
     // (thousands of islets in Åland or the Maldives) are left out: they
-    // couldn't be seen, and would otherwise each keep a few points.
-    const tiny = dropTiny ? (0.5 / minPx) ** 2 : 0;
+    // couldn't be seen, and would otherwise each keep a few points. The
+    // next level has them. The last level has no next one, so it keeps every
+    // ring that shows at the deepest zoom it's drawn at.
+    const tiny = dropTiny ? (0.5 / (next ? minPx : finalPx || minPx)) ** 2 : 0;
     const ringOf = (topo, refs) => feature(topo, { type: 'Polygon', arcs: [refs] }).geometry.coordinates[0];
     let simple = simplify(pre, minWeight);
 
@@ -317,6 +327,26 @@ function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false 
         return { pts, bbox: bboxOf(pts) };
       });
 
+    // Lakes, thinned the same way. A lake simplified to a sliver
+    // is just left out: unlike a place, there's nothing to hover.
+    const lakes = [];
+    if (water) {
+      const ws = simplify(water, minWeight);
+      for (const g of ws.objects.units.geometries) {
+        const geom = feature(ws, g).geometry;
+        if (!geom) continue;
+        const polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+        for (const poly of polys) {
+          poly.forEach((ring, ri) => {
+            if (Math.abs(ringArea(ring)) < tiny || new Set(ring.map(String)).size < 3) return;
+            if (ri === 0 ? ringArea(ring) < 0 : ringArea(ring) > 0) ring = ring.slice().reverse();
+            const pts = densify(ring, step);
+            lakes.push({ pts, bbox: bboxOf(pts) });
+          });
+        }
+      }
+    }
+
     const nx = Math.round(360 / tile);
     const ny = Math.round(180 / tile);
     // Cover rectangles on this level's grid.
@@ -326,7 +356,7 @@ function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false 
     const tiles = new Map();
     const tileOf = (tx, ty) => {
       const key = `${tx}_${ty}`;
-      if (!tiles.has(key)) tiles.set(key, { shapes: new Map(), borders: [] });
+      if (!tiles.has(key)) tiles.set(key, { shapes: new Map(), borders: [], lakes: [] });
       return tiles.get(key);
     };
     const box = (tx, ty) => [
@@ -360,6 +390,20 @@ function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false 
         }
       }
     }
+    for (const r of lakes) {
+      const [ax, ay, bx, by] = span(r.bbox);
+      for (let tx = ax; tx <= bx; tx++) {
+        for (let ty = ay; ty <= by; ty++) {
+          if (!covered(tx, ty)) continue;
+          const clipped = clipRing(r.pts, box(tx, ty));
+          if (!clipped) continue;
+          const enc = encode(densify(clipped, step));
+          if (enc.length < 6) continue;
+          tileOf(tx, ty).lakes.push(enc);
+          points += enc.length / 2;
+        }
+      }
+    }
     for (const l of borders) {
       const [ax, ay, bx, by] = span(l.bbox);
       for (let tx = ax; tx <= bx; tx++) {
@@ -381,8 +425,12 @@ function buildLevels(levels, pre, { cover = null, finalPx = 0, dropTiny = false 
     let biggest = 0;
     const written = [];
     for (const [key, t] of [...tiles].sort(([a], [b]) => a.localeCompare(b))) {
-      if (!t.shapes.size && !t.borders.length) continue;
-      const json = JSON.stringify({ s: [...t.shapes].map(([s, rs]) => [s, ...rs]), b: t.borders });
+      if (!t.shapes.size && !t.borders.length && !t.lakes.length) continue;
+      const json = JSON.stringify({
+        s: [...t.shapes].map(([s, rs]) => [s, ...rs]),
+        b: t.borders,
+        ...(t.lakes.length && { l: t.lakes }),
+      });
       writeFileSync(new URL(`${key}.json`, dir), json);
       hash.update(`L${li}/${key}:${json}`);
       const [tx, ty] = key.split('_').map(Number);
@@ -423,7 +471,7 @@ const HIRES = [
 ];
 // The app's deepest zoom there (STREET_MAX_PX in map.js): OpenStreetMap has
 // many more points than show even then, so the last level is thinned to it.
-const HIRES_MAX_PX = 30000;
+const HIRES_MAX_PX = 120000;
 const PAD = 0.75;
 
 // ISO 3166-1 alpha-2 code -> shape, through the flag codes in info.json.
@@ -586,16 +634,29 @@ function segmentDistance([px, py], [ax, ay], [bx, by]) {
   return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
+// Lakes from Natural Earth 1:10m, drawn over the land. The countries still
+// cover them, so hovering one picks its country. Kept apart from the
+// countries' topology so they don't change how it simplifies.
+const waterFeatures = (await load('ne_10m_lakes.geojson')).features
+  .filter((f) => f.geometry)
+  .map((f) => ({ type: 'Feature', properties: {}, geometry: f.geometry }));
+const water = presimplify(topology({ units: { type: 'FeatureCollection', features: waterFeatures } }), planarTriangleArea);
+
 // No quantization: keep full precision. Shared borders become shared arcs, so
 // simplifying never opens a gap between neighbors.
 const topo = topology({ units: { type: 'FeatureCollection', features: neFeatures } });
 // The last 1:10m level is thinned to the app's zoom limit away from
 // street-level detail (MAX_PX in map.js), which is past anything Natural Earth
 // has but not the islands' OpenStreetMap shapes.
-buildLevels(LEVELS, presimplify(topo, planarTriangleArea), { finalPx: 1000, dropTiny: true });
+buildLevels(LEVELS, presimplify(topo, planarTriangleArea), { finalPx: 1000, dropTiny: true, water });
 
 const hiresTopo = topology({ units: { type: 'FeatureCollection', features: hiresFeatures } });
-buildLevels(HIRES, presimplify(hiresTopo, planarTriangleArea), { cover: rects, finalPx: HIRES_MAX_PX, dropTiny: true });
+buildLevels(HIRES, presimplify(hiresTopo, planarTriangleArea), {
+  cover: rects,
+  finalPx: HIRES_MAX_PX,
+  dropTiny: true,
+  water,
+});
 
 const v = hash.digest('hex').slice(0, 10);
 writeFileSync(new URL('../src/data/detail.json', import.meta.url), JSON.stringify({ v, unit: UNIT, focus, levels: index }));
