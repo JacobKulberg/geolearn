@@ -366,13 +366,15 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
 
   // The map shows the decks picked, tinted, and swings round to them.
   let lastLook = '';
+  // Set while the page starts up, so the globe starts out facing the decks.
+  let lookNow = false;
   function showSelectionOnMap() {
     const names = selection();
     const sk = skills();
     const scope = scopeOfPicked();
     map.setQuiz({ only: new Set(names), tint: new Map(names.map((n) => [n, progress.mastery(sk, n, scope)])) });
     const look = picked().join('|');
-    if (look !== lastLook && !picked().includes('world') && names.length) map.lookAt(names);
+    if (look !== lastLook && !picked().includes('world') && names.length) map.lookAt(names, { animate: !lookNow });
     lastLook = look;
   }
 
@@ -1237,12 +1239,14 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   return {
     active: () => !!s,
     stop,
-    // The home screen came into view.
-    show() {
+    // The home screen came into view. `initial`: the page starting up on it.
+    show({ initial = false } = {}) {
       home.hidden = !!s;
       card.hidden = !s;
       lastLook = '';
+      lookNow = initial;
       if (!s) renderHome();
+      lookNow = false;
     },
     hide() {
       stop({ away: true });

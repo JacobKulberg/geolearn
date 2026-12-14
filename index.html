@@ -70,8 +70,14 @@
     </style>
   </head>
   <body>
-    <!-- Before anything paints: / and /learn/ are Learn, /explore/ is Explore. -->
-    <script>document.body.classList.add(location.pathname.endsWith('/explore/') ? 'view-explore' : 'view-learn')</script>
+    <!-- Before anything paints: / and /learn/ are Learn, /explore/ is Explore.
+         `booting` holds every transition off until main.js has put the page
+         in its starting state, so a reload shows it as it is rather than
+         animating in from the defaults. -->
+    <script>
+      document.body.classList.add(location.pathname.endsWith('/explore/') ? 'view-explore' : 'view-learn');
+      document.documentElement.classList.add('booting');
+    </script>
 
     <div id="loader" role="progressbar" aria-label="Loading the map" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
       <svg viewBox="-80 -80 160 160" aria-hidden="true">

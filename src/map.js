@@ -1327,8 +1327,9 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   // Centers on [lon, lat], zooming out to kFit if zoomed in further. `soft`
   // takes a little longer over it and eases more gently.
-  // `exact` goes to kFit whichever way that is, zooming in too.
-  function flyToPoint([lon, lat], kFit, { soft = false, exact = false } = {}) {
+  // `exact` goes to kFit whichever way that is, zooming in too. `instant`
+  // just goes there.
+  function flyToPoint([lon, lat], kFit, { soft = false, exact = false, instant = false } = {}) {
     const ease = soft ? easeSoft : easeInOut;
     const slow = (d) => (soft ? Math.min(1700, Math.max(900, d * 1.25)) : d);
     // Picked mid-fold: finish it, so the flight runs in the view it ends in.
@@ -1341,6 +1342,19 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     // Zoom on a log scale, so every halving takes the same time.
     const zoomAt = (e) => k0 * Math.pow(k1 / k0, e);
     const zoomDur = 500 + 260 * Math.abs(Math.log(k0 / k1));
+    if (instant) {
+      anim = null;
+      flight = 1;
+      if (mode === 'globe') {
+        globe.rot = [-lon, clamp(-lat, -89, 89)];
+        globe.k = k1;
+      } else {
+        flat.k = k1;
+        centerFlatOn([lon, lat]);
+      }
+      invalidate();
+      return;
+    }
     let t0 = 0;
     flight = 0;
     if (mode === 'globe') {
@@ -1380,7 +1394,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
 
   // Eases the map over to make room for the docked sidebar (or back).
   function setInset(px, { animate = true } = {}) {
-    if (px === insetTarget) return;
+    // Already heading there: done, unless it should be there now.
+    if (px === insetTarget && (animate || !insetAnim)) return;
     insetTarget = px;
     const from = inset;
     const step = (v) => {
@@ -1408,7 +1423,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // Eases the map's middle into the room left by sheets over its top and
   // bottom (or back). The flat map keeps the same place in the middle.
   function setInsetY(top, bottom, { animate = true } = {}) {
-    if (top === insetTTarget && bottom === insetBTarget) return;
+    if (top === insetTTarget && bottom === insetBTarget && (animate || !insetYAnim)) return;
     insetTTarget = top;
     insetBTarget = bottom;
     const [t0v, b0v] = [insetT, insetB];
@@ -2001,8 +2016,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       invalidate();
     },
     // Swings round to the middle of a group of places (a continent), at the
-    // default zoom.
-    lookAt(names) {
+    // default zoom. Without `animate` it's just there.
+    lookAt(names, { animate = true } = {}) {
       const set = new Set(names);
       let x = 0;
       let y = 0;
@@ -2016,7 +2031,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
       }
       if (!x && !y && !z) return;
       stopMotion();
-      flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1, { soft: true });
+      flyToPoint([Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD], 1, { soft: true, instant: !animate });
     },
     // A gentle move to a place, without selecting it. `close` zooms in on it
     // too (see closeK), and then `below` puts it that many pixels under the

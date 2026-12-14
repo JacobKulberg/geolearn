@@ -527,6 +527,9 @@ a:focus-visible {
   transition: left var(--trail), right var(--lead);
 }
 .views[data-dir="left"]::before { transition: left var(--lead), right var(--trail); }
+/* Right from the first paint, before main.js sets --i and aria-current. */
+.view-explore .views { --i: 1; }
+.view-learn #learn-link, .view-explore #explore-link { color: var(--bg); }
 /* Explore's tools aren't Learn's: they fade away, and back. */
 #countries-btn {
   transition: color var(--dur-fast) var(--ease), opacity var(--dur) var(--ease), display var(--dur) allow-discrete;
@@ -1362,6 +1365,13 @@ kbd {
   .actions { gap: 14px; }
   .custom input { width: 34px; height: 34px; }
 }
+
+/* Until main.js has set the page up (index.html, main.js), nothing
+   transitions: a reload lands where it was instead of sliding there. The
+   loading screen keeps its own fade. */
+.booting :not(#loader, #loader *),
+.booting :not(#loader, #loader *)::before,
+.booting :not(#loader, #loader *)::after { transition: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   #map, .wordmark, .panel, .info, .scrim, .dock, .actions, .views, .views::before, #countries-btn, .toggle, .prompt,

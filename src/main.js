@@ -551,10 +551,11 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 // ---------- views ----------
 
 const viewsNav = $('.views');
-function setView(next) {
+// `initial` is the page starting up: everything lands in place, unanimated.
+function setView(next, { initial = false } = {}) {
   // Explore's sidebar open and Learn's decks coming in: one fades in over the
   // other, in place, rather than one sliding out and the other in.
-  if (next === 'learn' && view === 'explore' && !info.hidden) swapSide();
+  if (!initial && next === 'learn' && view === 'explore' && !info.hidden) swapSide();
   view = next;
   document.body.classList.toggle('view-learn', next === 'learn');
   document.body.classList.toggle('view-explore', next === 'explore');
@@ -567,9 +568,9 @@ function setView(next) {
   openPanel(null);
   hoverLabel.hidden = true;
   map.clearSelection();
-  if (next === 'learn') learn.show();
+  if (next === 'learn') learn.show({ initial });
   else learn.hide();
-  syncInset(true);
+  syncInset(!initial);
 }
 
 // Same page, so the links just change the URL.
@@ -586,7 +587,9 @@ function linkTo(el, url, to) {
 linkTo($('#learn-link'), learnUrl, 'learn');
 linkTo($('#explore-link'), exploreUrl, 'explore');
 addEventListener('popstate', () => setView(viewFromUrl()));
-setView(view);
+setView(view, { initial: true });
+// Transitions back on once the starting state has been drawn (index.html).
+requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('booting')));
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
