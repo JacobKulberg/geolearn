@@ -126,6 +126,10 @@ export function createMorphRenderer(topo) {
   // Mercator y (both radians), for culling what's off the screen.
   const VLAT = new Float64Array(seqs.length);
   const VMY = new Float64Array(seqs.length);
+  // Southmost and northmost latitude (radians), for culling what's round
+  // the back.
+  const SLAT = new Float64Array(seqs.length);
+  const NLAT = new Float64Array(seqs.length);
   const idx = [];
   let o = 0;
   seqs.forEach((pts, s) => {
@@ -133,7 +137,11 @@ export function createMorphRenderer(topo) {
     let lo = Infinity;
     let hi = -Infinity;
     let far = 0;
+    let south = Infinity;
+    let north = -Infinity;
     for (const [lon, lat] of pts) {
+      south = Math.min(south, lat);
+      north = Math.max(north, lat);
       LON[o] = lon * RAD;
       LAT[o] = lat * RAD;
       MY[o] = mercY(lat * RAD);
@@ -142,6 +150,8 @@ export function createMorphRenderer(topo) {
       far = Math.max(far, Math.abs(lat));
       o++;
     }
+    SLAT[s] = south * RAD;
+    NLAT[s] = north * RAD;
     VLAT[s] = far * RAD;
     VMY[s] = Math.abs(mercY(far * RAD));
     mid[s] = ((lo + hi) / 2) * RAD;
@@ -149,6 +159,35 @@ export function createMorphRenderer(topo) {
     HI[s] = hi * RAD;
     idx.push(Int32Array.from({ length: pts.length }, (_, m) => start[s] + m));
   });
+
+  // Coarser copies of every sequence, for a map small enough that most of
+  // the full data would be under a pixel: points nearer than `tol` degrees
+  // to the last one kept are left out (the ends always stay). The fold is
+  // only on screen for a second, but every point it keeps costs a rotation
+  // and a projection with trig each frame, which is what made it stutter on
+  // phones. Distances are in plain degrees, unscaled by latitude, so the
+  // tolerance holds on the Mercator end too, where high latitudes stretch.
+  const LODS = [0.6, 0.32, 0.1, 0.03].map((tol) => ({
+    tol,
+    idx: seqs.map((pts, s) => {
+      const out = [start[s]];
+      let [lx, ly] = pts[0];
+      for (let m = 1; m < pts.length - 1; m++) {
+        const [x, y] = pts[m];
+        if ((x - lx) ** 2 + (y - ly) ** 2 < tol * tol) continue;
+        out.push(start[s] + m);
+        lx = x;
+        ly = y;
+      }
+      if (pts.length > 1) out.push(start[s] + pts.length - 1);
+      return Int32Array.from(out);
+    }),
+  }));
+  // Points closer than this on screen (CSS px) can go: a little over a
+  // pixel, since the fold is always moving.
+  const LOD_PX = 1.2;
+  // The sequences as drawn this frame: a coarser copy, or the full data.
+  let cur = idx;
 
   const E = new Float64Array(n);
   const N = new Float64Array(n);
@@ -198,6 +237,9 @@ export function createMorphRenderer(topo) {
     ct = Math.cos(c * vc);
     st = Math.sin(c * vc);
     R = c > FLAT_C ? L / c : L;
+    // L is px per radian of the sheet at the center.
+    const pxPerDeg = L * RAD;
+    cur = LODS.find((lod) => lod.tol * pxPerDeg <= LOD_PX)?.idx ?? idx;
     uMax = c > FLAT_C ? Math.max(Math.PI, Math.PI / 2 / c) : Infinity;
     vMax = c > FLAT_C ? Math.PI / 2 / c : Infinity;
     px = v.x;
@@ -231,11 +273,13 @@ export function createMorphRenderer(topo) {
     if (outer < 0) {
       if (LO[s] + off > uMax || HI[s] + off < -uMax) return -1;
       if (c < 0.5 && offScreen(LO[s] + off, HI[s] + off, (1 - e) * VLAT[s] + e * VMY[s])) return -1;
+      if (behind(LO[s] + off, HI[s] + off, s)) return -1;
     }
-    const end = start[s] + seqs[s].length;
+    const ids = cur[s];
     const flat = c <= FLAT_C;
     let out = 0;
-    for (let i = start[s]; i < end; i++) {
+    for (let k = 0, m = ids.length; k < m; k++) {
+      const i = ids[k];
       let u = LON[i] + off;
       let v = (1 - e) * LAT[i] + e * MY[i];
       if (u > uMax || u < -uMax || v > vMax || v < -vMax) {
@@ -271,6 +315,30 @@ export function createMorphRenderer(topo) {
     return out;
   }
 
+  // Whether all of sequence s, spanning sheet longitudes u0..u1, lies round
+  // the back of the sphere, where nothing of it is drawn: while the globe is
+  // still round that's half the world, which would otherwise be projected
+  // every frame for nothing. Exact, not a guess: depth is
+  // sin(b)·st + cos(b)·cos(a)·ct for a point at angles a = c·u, b = c·v, so
+  // over the sequence's box it's at most sin(b)·st + cos(b)·K, with K the
+  // box's largest cos(a) times ct, and that peaks at b = atan2(st, K).
+  function behind(u0, u1, s) {
+    if (c <= FLAT_C) return false;
+    const a0 = c * Math.max(-uMax, Math.min(uMax, u0));
+    const a1 = c * Math.max(-uMax, Math.min(uMax, u1));
+    const cosMax = a0 <= 0 && a1 >= 0 ? 1 : Math.max(Math.cos(a0), Math.cos(a1));
+    const K = cosMax * ct;
+    const vOf = (lat) => Math.max(-vMax, Math.min(vMax, (1 - e) * lat + e * mercY(lat)));
+    const b0 = c * vOf(SLAT[s]);
+    const b1 = c * vOf(NLAT[s]);
+    const peak = Math.atan2(st, K);
+    const most =
+      peak >= b0 && peak <= b1
+        ? Math.hypot(st, K)
+        : Math.max(Math.sin(b0) * st + Math.cos(b0) * K, Math.sin(b1) * st + Math.cos(b1) * K);
+    return most < -1e-9;
+  }
+
   // Whether everything between sheet longitudes u0..u1, reaching at most
   // vFar from the equator, lands off the left or right of the screen (and so
   // needn't be projected). Once the sheet is this flat (c < 1/2) nothing is
@@ -294,11 +362,11 @@ export function createMorphRenderer(topo) {
     const out = project(s, copy, true);
     if (out < 0) return;
     if (out === 0) {
-      draw.line(ctx, idx[s]);
+      draw.line(ctx, cur[s]);
       return;
     }
     let run = [];
-    for (const i of idx[s]) {
+    for (const i of cur[s]) {
       if (!OUT[i]) run.push(i);
       else {
         if (run.length > 1) draw.line(ctx, run);
@@ -315,7 +383,7 @@ export function createMorphRenderer(topo) {
       for (let j = 1; j < poly.length; j++) project(poly[j], copy, false, poly[0]);
       draw.polygon(
         ctx,
-        poly.map((s) => idx[s]),
+        poly.map((s) => cur[s]),
       );
     }
   }

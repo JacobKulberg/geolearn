@@ -5,6 +5,7 @@ import { createMatcher } from './match.js';
 import { createLandGlobe } from './globe.js';
 import { mix, isHex } from './color.js';
 import { swapSide } from './motion.js';
+import { bottomSheet } from './sheet.js';
 
 // Learn mode, the heart of the app. The home screen picks what to learn:
 // decks (any of the six continents, or Earth, the whole world, on its own:
@@ -431,12 +432,61 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   const narrow = matchMedia('(max-width: 719px)');
   const promptHome = prompt.parentElement;
   const promptNext = prompt.nextSibling;
+  // Narrow too: the progress bar joins the header row (one row, not two),
+  // and "I was right" sits up by the verdict, so the foot of the card only
+  // ever holds the answer and Next.
+  const head = card.querySelector('.panel-head');
+  const progressRow = card.querySelector('.progress-row');
+  const exitBtn = $('#card-exit');
+  const cardTop = body.querySelector('.card-top');
   function placePrompt() {
-    if (narrow.matches) body.insertBefore(prompt, flagBox);
-    else promptHome.insertBefore(prompt, promptNext);
+    if (narrow.matches) {
+      body.insertBefore(prompt, flagBox);
+      head.insertBefore(progressRow, exitBtn);
+      cardTop.insertBefore(overrideBtn, pips);
+    } else {
+      promptHome.insertBefore(prompt, promptNext);
+      head.after(progressRow);
+      actions.insertBefore(overrideBtn, nextBtn);
+    }
   }
   narrow.addEventListener('change', placePrompt);
   placePrompt();
+
+  // Narrow, the card is a sheet that pulls down to a peek, leaving the map
+  // to look round. The peek keeps the header and the question; for a place
+  // to find, its name too.
+  const grab = $('#card-grab');
+  const safeProbe = Object.assign(document.createElement('div'), {
+    style: 'position:fixed;visibility:hidden;pointer-events:none;height:env(safe-area-inset-bottom,0px)',
+  });
+  document.body.append(safeProbe);
+  function peekHeight() {
+    const key = !prompt.hidden && !promptName.hidden && prompt.parentElement === body ? promptName : cardTop;
+    const top = card.getBoundingClientRect().top;
+    return key.getBoundingClientRect().bottom - top + 14 + safeProbe.offsetHeight;
+  }
+  // Whether the person put it down, so the next place to find keeps it down
+  // (a question answered on the card brings it back up).
+  let wantDown = false;
+  const sheet = bottomSheet(card, {
+    enabled: () => narrow.matches && !card.hidden && !body.hidden,
+    peek: peekHeight,
+    onUser: (down) => (wantDown = down),
+  });
+  const syncGrab = () => {
+    grab.setAttribute('aria-expanded', String(!sheet.down));
+    grab.setAttribute('aria-label', sheet.down ? 'Show the card' : 'Hide the card');
+  };
+  new MutationObserver(syncGrab).observe(card, { attributes: true, attributeFilter: ['data-offset'] });
+  grab.addEventListener('click', () => sheet.settle(!sheet.down, { user: true }));
+  narrow.addEventListener('change', () => sheet.settle(false, { animate: false }));
+  // A question asked on the map can stay down; one answered on the card
+  // can't.
+  const onMap = (mode) => mode === 'find' || mode === 'find-hard';
+  function placeSheet() {
+    sheet.settle(wantDown && q && !q.answered && onMap(q.mode));
+  }
   // Every place, for finding one anywhere, and every place on a continent.
   const everywhere = new Set(places.map((p) => p.name));
   function continentOf(name) {
@@ -491,6 +541,8 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     s = null;
     q = null;
     if (!away) swapSide();
+    sheet.settle(false, { animate: false });
+    wantDown = false;
     card.hidden = true;
     prompt.hidden = true;
     placeAnswers(false);
@@ -554,6 +606,20 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     officialEl.hidden = !official || official === name;
     officialEl.textContent = official ?? '';
     factsEl.replaceChildren(...factsOf(name));
+  }
+  // The answer in one line (narrow screens): flag, name, capital.
+  const answerStrip = $('#card-answer');
+  function renderStrip(name) {
+    const facts = info[name];
+    const img = answerStrip.querySelector('img');
+    const url = facts && flagUrl(facts.flag);
+    img.hidden = !url;
+    if (url) img.src = url;
+    img.style.setProperty('--r', facts?.ratio ?? 1.5);
+    answerStrip.querySelector('b').textContent = name;
+    const capital = facts?.capital?.join(', ');
+    answerStrip.querySelector('small').textContent = capital ? `Capital: ${capital}` : (byName.get(name)?.region ?? '');
+    answerStrip.hidden = false;
   }
   function clearFacts() {
     officialEl.hidden = true;
@@ -695,6 +761,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     suggestEl.replaceChildren();
     sub.replaceChildren();
     clearFacts();
+    answerStrip.hidden = true;
     nameEl.classList.remove('veiled');
     prompt.dataset.state = 'ask';
     prompt.hidden = false;
@@ -704,7 +771,8 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     if (mode === 'find' || mode === 'find-hard') {
       const hard = mode === 'find-hard';
       const continent = byName.get(name)?.continent;
-      verdict.textContent = 'Find it';
+      // Narrow, the card's top line is the prompt's label (it has none).
+      verdict.textContent = narrow.matches ? (hard ? 'Find it anywhere' : `Find it in ${continent}`) : 'Find it';
       nameEl.textContent = name;
       sub.textContent = hard ? 'Anywhere in the world' : `Somewhere in ${continent}`;
       promptLabel.textContent = hard ? 'Find it on the map' : `Find it in ${continent}`;
@@ -767,6 +835,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
       choicesEl.hidden = false;
     }
     quiz();
+    placeSheet();
     // Naming a place: it's lit up, and the map swings round and zooms in on
     // it, so tiny places are clear.
     if (mode === 'name' || mode === 'name-type') {
@@ -825,6 +894,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     nameEl.classList.remove('veiled');
     flagBox.classList.remove('veiled');
     renderFacts(name);
+    renderStrip(name);
 
     for (const b of choicesEl.querySelectorAll('button[data-option]')) {
       b.disabled = true;
@@ -836,6 +906,9 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     }
     typedInput.disabled = true;
     suggestEl.replaceChildren();
+    // Answered on the map with the card down: up it comes, with the answer
+    // and the way on.
+    if (sheet.down) sheet.settle(false);
 
     // "I don't know" is honest, not a mistake: no cross for it.
     if (right || pickedName != null) burst(right, now >= MAX && was < MAX, undefined, levelUpText(was, now));
@@ -902,7 +975,15 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     document.addEventListener('pointermove', onMove, true);
   }
   function focusPoint() {
-    if (performance.now() - lastPointer.t < 800) return lastPointer;
+    // A mouse click: right there. A finger is no place for it (it covers
+    // what was tapped), so on a touch screen it has a home of its own.
+    if (lastPointer.mouse && performance.now() - lastPointer.t < 800) return lastPointer;
+    // Narrow: perched on the top edge of the card, centered, clear of both
+    // the answers and the place on the map.
+    if (narrow.matches && !card.hidden) {
+      const r = card.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top - 6, above: true };
+    }
     // Beside the prompt rather than on it, so the answer it reveals shows.
     if (!prompt.hidden && !narrow.matches) {
       const r = prompt.getBoundingClientRect();
@@ -918,7 +999,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   const CROSS = 'M7 7l10 10M17 7L7 17';
   // A check that pops with a spray of confetti, or a cross that shakes its
   // head; gone again in under a second. Mastering a card makes a bigger one.
-  function burst(right, mastered, { x, y } = focusPoint(), text) {
+  function burst(right, mastered, { x, y, above = false } = focusPoint(), text) {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
@@ -929,7 +1010,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     const label = text ?? (mastered ? 'Mastered!' : right && s?.streak >= 3 ? `${s.streak} in a row` : '');
     const root = el(
       'div',
-      { className: `burst ${right ? 'right' : 'wrong'}${mastered ? ' big' : ''}`, ariaHidden: 'true' },
+      { className: `burst ${right ? 'right' : 'wrong'}${mastered ? ' big' : ''}${above ? ' above' : ''}`, ariaHidden: 'true' },
       el('span', { className: 'badge' }, svg),
       label && el('span', { className: 'txt' }, label),
     );
@@ -1079,6 +1160,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     body.hidden = true;
     prompt.hidden = true;
     placeAnswers(false);
+    sheet.settle(false);
     end.hidden = false;
     map.clearSelection();
     quiz();

@@ -481,6 +481,8 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // drawn at once, with the old one drawn over it fading out, so coastlines
   // sharpening and islands and lakes coming in as the map zooms never jump.
   let shownLevel = -1;
+  // Set as a fold between the views ends, for the next frame drawn.
+  let morphLanded = false;
   let levelFade = null;
   const LEVEL_FADE_MS = 260;
 
@@ -495,10 +497,20 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     let underAlpha = null;
     const level = morph ? -1 : detail.drawnLevel();
     const now = performance.now();
+    // A finger on the map (or the glide after it) moves the map enough to
+    // hide a level swapping straight in, and the fade would draw the map
+    // twice a frame just when a phone can least afford it.
+    const touching = pointers.size > 0 || inertia !== null;
+    // Nor as a fold lands: the detail comes in as the motion stops, and
+    // drawing two levels while the new one is first built made the landing
+    // stall.
+    const landing = shownLevel === -1 && level !== -1 && morphLanded;
+    morphLanded = false;
     if (level !== shownLevel) {
-      levelFade = morph || reducedMotion ? null : { from: shownLevel, t0: now };
+      levelFade = morph || reducedMotion || touching || landing ? null : { from: shownLevel, t0: now };
       shownLevel = level;
     }
+    if (touching) levelFade = null;
     if (levelFade) {
       const t = (now - levelFade.t0) / LEVEL_FADE_MS;
       if (t >= 1) levelFade = null;
@@ -1296,9 +1308,18 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   // A close-up: c fills about a fifth of the view, so a small place reads
   // clearly with its neighbors still round it. Tiny ones stop at CLOSE_MAX
   // times the default zoom, near enough for their marker to stand out.
+  // On a phone a fifth of what shows of the map (above the quiz card) is a
+  // strip a few dozen pixels wide, which left a mid-size place like Angola
+  // at the whole globe's zoom. So it's at least CLOSE_MIN_PX across, about
+  // what a desktop close-up makes it.
   const CLOSE_SHARE = 0.18;
+  const CLOSE_MIN_PX = 140;
   const CLOSE_MAX = 12;
-  const closeK = (c) => Math.min(fitK(c, CLOSE_SHARE), (mode === 'globe' ? 1 : flatMinK()) * CLOSE_MAX);
+  const closeShare = () => {
+    const side = Math.min(w - insetTarget, viewHTarget());
+    return side > 0 ? Math.min(0.6, Math.max(CLOSE_SHARE, CLOSE_MIN_PX / side)) : CLOSE_SHARE;
+  };
+  const closeK = (c) => Math.min(fitK(c, closeShare()), (mode === 'globe' ? 1 : flatMinK()) * CLOSE_MAX);
 
   // Centers on c and, if it is zoomed in too far to show the whole country,
   // zooms out until it fits. It never zooms in: small countries stay small.
@@ -1496,6 +1517,7 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
     else if (morph.intro) globe.k = 1;
     spinning = !toFlat && morph.intro && !reducedMotion;
     morph = null;
+    morphLanded = true;
     mode = toFlat ? 'flat' : 'globe';
     invalidate();
   }
@@ -1929,12 +1951,34 @@ export function createMap(canvas, { topo, mode: initialMode = 'globe', accent, i
   }
 
 
+  // The flat map's detail tiles (their paths and GPU buffers) are built the
+  // first time they're drawn, which made the first fold into it stall as it
+  // landed. While the globe is up and the page is idle, the flat map is drawn
+  // once out of sight, a third of the world at a time, so they're ready.
+  function warmFlat(lons) {
+    if (!lons.length || mode !== 'globe') return;
+    if (morph || pointers.size || anim || inertia || !(w > 0)) {
+      setTimeout(() => whenIdle(() => warmFlat(lons)), 500);
+      return;
+    }
+    const saved = { cx: flat.cx, cy: flat.cy, k: flat.k };
+    flat.k = clamp(globe.k, flatMinK(), FLAT_MAX_K);
+    centerFlatOn([lons[0], 20]);
+    glPass = gl?.ok ? 'under' : null;
+    drawView(underCtx);
+    glPass = null;
+    Object.assign(flat, saved);
+    whenIdle(() => warmFlat(lons.slice(1)));
+  }
+
   setAccent(accent);
   schedule();
   whenIdle(() => {
     if (mode === 'globe') flatGeometry();
     else getGlobe();
     getMorph();
+    // Once the tiles the globe shows have had time to arrive.
+    setTimeout(() => whenIdle(() => warmFlat([-100, 20, 140])), 1500);
   });
 
   return {

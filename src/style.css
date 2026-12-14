@@ -1255,17 +1255,10 @@ kbd {
   }
   .learn-head { margin-bottom: 12px; }
   .learn-head h1 { display: none; }
-  .card { max-height: 70dvh; }
-  .card .progress-row { margin-bottom: 14px; }
   .card-body h2 { font-size: 20px; }
   .card-end h2 { font-size: 24px; }
   .choices.flags button { height: 92px; }
   .choices.flags img { height: 44px; }
-  .toggle { transition: opacity var(--dur) var(--ease), display var(--dur) allow-discrete; }
-  .learning .toggle, .view-learn .toggle { display: none; opacity: 0; }
-  @starting-style {
-    .view-explore:not(.learning) .toggle { opacity: 0; }
-  }
 }
 
 /* Wide screens: the sidebar docks to the left edge, top to bottom, and the
@@ -1687,10 +1680,6 @@ html.no-cursor, html.no-cursor * { cursor: none !important; }
   .section-head { margin: 16px 0 8px; }
   .options { margin-top: 12px; }
 
-  .card { max-height: 58dvh; padding-top: 6px; }
-  .card .panel-head { min-height: 40px; margin-bottom: 2px; }
-  .card .progress-row { margin: 0 0 12px; }
-  .card-top { margin-bottom: 4px; }
 
   /* The question, in the card: no floating panel round it, and no label of
      its own (the verdict line above says the same). */
@@ -1717,30 +1706,304 @@ html.no-cursor, html.no-cursor * { cursor: none !important; }
   .card .prompt .choices.flags button { height: 88px; }
   .card .prompt .choices.flags img { height: 46px; }
 
-  /* Asking, only the question shows: the answer's flag and name come with
-     the answer, not as empty space held for them. */
-  .card-body[data-state="ask"] :is(#card-flag-box, #card-name) { display: none; }
-  /* Answered, the card says it: the prompt's own name and flag go. */
-  .card-body:not([data-state="ask"]) :is(.prompt-name, .prompt-flag) { display: none; }
+}
 
-  /* The answer: its flag beside its name, then the facts. */
-  .card-body {
+/* ---------- narrow screens: the projection switch, up top ---------- */
+
+.proj { display: none; }
+@media (max-width: 719px) {
+  /* Down at the bottom it hid under every sheet. */
+  .bottom .toggle { display: none; }
+  .actions { align-items: center; }
+  .proj {
+    position: relative;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: 14px;
-    align-content: start;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    margin-right: 6px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg) 94%, transparent);
   }
-  .card-body > * { grid-column: 1 / -1; }
-  .card-body > #card-flag-box {
-    --flag-h: 52px;
-    grid-column: 1;
-    grid-row: span 2;
-    margin: 12px 0 0;
+  /* The pill slides under the projection showing (--i, set by main.js). */
+  .proj::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / 2);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--accent) 20%, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+    transform: translateX(calc(var(--i, 0) * 100%));
+    transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .card-body > #card-flag-box img { width: calc(var(--flag-h) * var(--r)); max-width: 34vw; }
-  .card-body > #card-name { grid-column: 2; align-self: end; margin-top: 12px; }
-  .card-body > #card-official { grid-column: 2; align-self: start; }
-  .card-body:has(> #card-official[hidden]) > #card-name { grid-row: span 2; align-self: center; margin-top: 12px; }
-  .card-body .facts { margin-top: 12px; }
-  .card-body .card-actions { margin-top: 10px; padding-top: 10px; }
+  .proj button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 34px;
+    border-radius: 999px;
+    color: var(--muted);
+    transition: color var(--dur-fast) var(--ease);
+  }
+  .proj button[aria-checked="true"] { color: var(--accent); }
+  .proj svg {
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  /* During a quiz the rest of the bar steps back, but the switch stays.
+     Buttons leaving the bar (search in Learn, both during a quiz) narrow to
+     nothing as they fade, so the switch beside them slides over rather than
+     jumping once they've gone. Spacing is margins, which close up too. */
+  .learning .actions { opacity: 1; visibility: visible; }
+  .actions { gap: 0; }
+  .actions > :not(:first-child) { margin-left: 16px; }
+  .actions > .link,
+  .actions > #countries-btn {
+    max-width: 120px;
+    overflow: hidden;
+    white-space: nowrap;
+    transition:
+      color var(--dur-fast) var(--ease),
+      opacity var(--dur) var(--ease),
+      max-width var(--dur) var(--ease),
+      margin var(--dur) var(--ease),
+      padding var(--dur) var(--ease),
+      visibility var(--dur) allow-discrete,
+      display var(--dur) allow-discrete;
+  }
+  .view-learn .actions > #countries-btn,
+  .learning .actions > .link {
+    max-width: 0;
+    margin-left: 0;
+    padding-inline: 0;
+    opacity: 0;
+    visibility: hidden;
+  }
+  @starting-style {
+    .view-explore:not(.learning) #countries-btn { max-width: 0; margin-left: 0; padding-inline: 0; opacity: 0; }
+  }
+}
+@media (max-width: 560px) {
+  .actions > :not(:first-child) { margin-left: 2px; }
+  /* Room for the switch: the wordmark goes, the view pill tightens. */
+  .top > .wordmark { display: none; }
+  .views { margin-left: -4px; }
+  .views a { padding: 0 12px; }
+}
+@media (max-width: 370px) {
+  .proj button { width: 34px; }
+  .actions .link { width: 40px; }
+}
+
+/* ---------- narrow screens: a quiz card that holds still ---------- */
+
+/* The answer strip is the narrow card's; wide cards show the full details. */
+.answer-strip { display: none; }
+
+@media (max-width: 719px) {
+  .card { max-height: 72dvh; padding-top: 8px; }
+
+  /* One header row: close, progress, count. */
+  .card .panel-head { min-height: 44px; gap: 10px; margin: 0 0 8px; }
+  .card .panel-head > .label { display: none; }
+  .card .panel-head .progress-row { flex: 1; min-width: 0; margin: 0; }
+  .card .progress-row .count { font-size: 12px; color: var(--fg); }
+  .card .meter { height: 6px; }
+  #card-exit {
+    order: -1;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    margin-left: -10px;
+    border-radius: 50%;
+    color: var(--fg);
+  }
+  #card-exit .txt { display: none; }
+  #card-exit .icon {
+    display: block;
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+  }
+
+  /* The question, in plain readable type. */
+  .card-body { display: flex; flex-direction: column; }
+  .card-top { gap: 10px; min-height: 32px; margin-bottom: 4px; }
+  .card .verdict {
+    flex: 1;
+    font: 600 16px/1.25 var(--font);
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--fg);
+  }
+  .card .pips i { width: 12px; height: 5px; }
+  /* "I was right", up by the verdict that it answers. */
+  .card-top .override {
+    flex: none;
+    min-height: 32px;
+    margin: 0;
+    padding: 0 12px;
+    font: 500 13px var(--font);
+    color: var(--fg);
+    border-radius: 999px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .card .prompt-name { font-size: 28px; }
+
+  /* Asked or answered, the card keeps the same pieces in the same places:
+     the answers stay (marked right and wrong), and what the answer is goes
+     in the strip at the foot, beside Next. No details to grow the card. */
+  .card-body > :is(#card-flag-box, #card-name, #card-official, .facts, .sub) { display: none !important; }
+
+  .card .prompt .choices { gap: 8px; margin-top: 10px; }
+  .card .prompt .choices.names button {
+    min-height: 56px;
+    padding: 8px 12px;
+    font-size: 16px;
+    line-height: 1.2;
+  }
+  .card .prompt .choices.names button span { overflow-wrap: anywhere; }
+  .card .prompt .choices.flags button { height: 92px; padding-bottom: 24px; }
+  .card .prompt .choices.flags img { height: 46px; }
+  .card .choices .flag-name { font-size: 12px; }
+  .card .prompt .typed { margin-top: 10px; }
+
+  /* Suggestions: a row of chips under the box, in space kept for them, not
+     a list dropping over the card (or under the keyboard). */
+  .card .suggest {
+    position: static;
+    display: flex;
+    gap: 6px;
+    min-height: 46px;
+    margin: 0;
+    padding: 8px 0 0;
+    overflow-x: auto;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    scrollbar-width: none;
+    animation: none;
+  }
+  .card .suggest:empty { display: flex; }
+  .card .suggest li {
+    flex: none;
+    display: flex;
+    align-items: center;
+    height: 38px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--fg);
+    background: var(--bg);
+    animation: fade-in 160ms ease-out both;
+  }
+  .card .suggest li[aria-selected="true"] { border-color: var(--accent); }
+
+  /* The foot: "I don't know" while asking; the answer and Next after. */
+  .card-body .card-actions {
+    gap: 12px;
+    min-height: 48px;
+    margin-top: 12px;
+    padding-top: 12px;
+    box-sizing: content-box;
+  }
+  .card-actions .skip {
+    min-height: 44px;
+    padding: 0 16px;
+    font: 500 14px var(--font);
+    color: var(--fg);
+    border-radius: 10px;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .card-actions #card-next { min-width: 108px; min-height: 48px; font-size: 15px; border-radius: 10px; }
+  .answer-strip {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 10px;
+    animation: fade-in 260ms ease-out both;
+  }
+  .answer-strip[hidden] { display: none; }
+  .answer-strip img {
+    flex: none;
+    height: 32px;
+    width: auto;
+    max-width: 64px;
+    aspect-ratio: var(--r, 1.5);
+    object-fit: contain;
+    filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
+  }
+  .answer-strip img[hidden] { display: none; }
+  .answer-strip span { display: flex; flex-direction: column; min-width: 0; }
+  .answer-strip :is(b, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .answer-strip b { font-size: 16px; font-weight: 600; line-height: 1.2; }
+  .answer-strip small { font-size: 12px; color: var(--muted); }
+}
+
+/* On a touch screen the check perches on the card's top edge, its words
+   above it, rather than under the finger. */
+.burst.above .txt { top: auto; bottom: 34px; }
+.burst.big.above .txt { bottom: 44px; }
+
+/* ---------- narrow screens: the quiz card pulls down ---------- */
+
+.grabber { display: none; }
+@media (max-width: 719px) {
+  .card {
+    padding-top: 18px;
+    /* Its drags are its own: no scrolling or zooming the page under them. */
+    touch-action: none;
+    /* The pull-down offset (sheet.js) eases on its own curve and speed. */
+    transition:
+      transform var(--dur) var(--ease),
+      opacity var(--dur) var(--ease),
+      display var(--dur) allow-discrete,
+      translate var(--sheet-ms, 460ms) var(--sheet-curve, cubic-bezier(0.32, 0.72, 0, 1));
+    box-shadow: 0 -8px 30px rgb(0 0 0 / 0.35);
+  }
+  .card.sheet-moving { transition-property: transform, opacity, display; }
+  .card .suggest { touch-action: pan-x; }
+  .grabber {
+    display: block;
+    position: absolute;
+    top: 0;
+    left: 50%;
+    translate: -50% 0;
+    width: 96px;
+    height: 22px;
+    z-index: 3;
+    cursor: grab;
+  }
+  .grabber::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 7px;
+    width: 38px;
+    height: 5px;
+    translate: -50% 0;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--fg) 30%, transparent);
+    transition: background var(--dur-fast) var(--ease);
+  }
+  .card.sheet-moving .grabber::before { background: color-mix(in srgb, var(--fg) 55%, transparent); }
+  /* Down, what's under the peek is out of reach anyway. */
+  .card.sheet-down { cursor: pointer; }
 }

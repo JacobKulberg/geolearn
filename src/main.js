@@ -38,7 +38,8 @@ const infoFlag = $('#info-flag');
 const infoName = $('#info-name');
 const infoOfficial = $('#info-official');
 const infoFacts = $('#info-facts');
-const toggleButtons = document.querySelectorAll('.toggle button');
+const toggleButtons = document.querySelectorAll('.toggle button, .proj button');
+const projSwitch = $('.proj');
 const settingsBtn = $('#settings-btn');
 const panel = $('#settings');
 const scrim = $('#scrim');
@@ -157,6 +158,8 @@ $('#reset-btn').addEventListener('click', () => settings.reset());
 
 function applyMode(mode, animate) {
   for (const b of toggleButtons) b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+  // The top bar's switch slides its pill across.
+  projSwitch.style.setProperty('--i', mode === 'flat' ? 1 : 0);
   map.setMode(mode, { animate });
 }
 
@@ -423,7 +426,8 @@ const isSheet = (el) => (el === info ? phone.matches : !docked.matches);
 let insetYReady = false;
 function syncInsetY() {
   const open = sheets.filter((el) => !el.hidden && isSheet(el));
-  const bottom = Math.round(Math.max(0, ...open.map((el) => el.offsetHeight)));
+  // A sheet pulled down (sheet.js) only covers what still shows of it.
+  const bottom = Math.round(Math.max(0, ...open.map((el) => el.offsetHeight - (+el.dataset.offset || 0))));
   const top = bottom ? topBar.offsetHeight : 0;
   map.setInsetY(top, bottom, { animate: insetYReady });
 }
@@ -441,7 +445,7 @@ const sheetSize = new ResizeObserver(queueInsetY);
 const sheetShown = new MutationObserver(queueInsetY);
 for (const el of sheets) {
   sheetSize.observe(el);
-  sheetShown.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+  sheetShown.observe(el, { attributes: true, attributeFilter: ['hidden', 'data-offset'] });
 }
 phone.addEventListener('change', queueInsetY);
 docked.addEventListener('change', queueInsetY);
