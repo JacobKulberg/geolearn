@@ -55,9 +55,9 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
 
   const byName = new Map(places.map((p) => [p.name, p]));
   const isCountry = (p) => !p.disputed && !p.of;
-  // What to call them: countries, or with territories in, both.
-  const noun = (n = 2) => (settings.get('territories') ? 'countries / territories' : n === 1 ? 'country' : 'countries');
-  const one = () => (settings.get('territories') ? 'country / territory' : 'country');
+  // What to call them: "countries", territories included, as ISO 3166 does.
+  const noun = (n = 2) => (n === 1 ? 'country' : 'countries');
+  const one = () => 'country';
   const pool = () => places.filter((p) => settings.get('territories') || isCountry(p));
   const matcher = createMatcher(places.map((p) => p.name));
   const preset = () => {
