@@ -1076,7 +1076,7 @@ kbd {
   color: var(--muted);
 }
 .card-body:not([data-state="ask"]) .sub { display: none; }
-.card-body .official, .card-body .facts > * { animation: fade-in 320ms ease-out both; }
+.card-body :is(.say, .official), .card-body .facts > * { animation: fade-in 320ms ease-out both; }
 .card-body .facts:empty { display: none; }
 /* The buttons sit at the foot of the sidebar, so the facts coming in never
    move them. */
@@ -1922,7 +1922,7 @@ html.no-cursor, html.no-cursor * { cursor: none !important; }
   /* Asked or answered, the card keeps the same pieces in the same places:
      the answers stay (marked right and wrong), and what the answer is goes
      in the strip at the foot, beside Next. No details to grow the card. */
-  .card-body > :is(#card-flag-box, #card-name, #card-official, .facts, .sub) { display: none !important; }
+  .card-body > :is(#card-flag-box, #card-name, #card-say, #card-official, .facts, .sub) { display: none !important; }
 
   .card .prompt .choices { gap: 8px; margin-top: 10px; }
   .card .prompt .choices.names button {
@@ -2005,6 +2005,8 @@ html.no-cursor, html.no-cursor * { cursor: none !important; }
     filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.35));
   }
   .answer-strip img[hidden] { display: none; }
+  .answer-strip .say-btn { flex: none; width: 40px; height: 40px; margin: -4px 0 -4px -6px; }
+  .answer-strip .say-btn[hidden] { display: none; }
   .answer-strip span { display: flex; flex-direction: column; min-width: 0; }
   .answer-strip :is(b, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .answer-strip b { font-size: 16px; font-weight: 600; line-height: 1.2; }

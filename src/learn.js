@@ -6,6 +6,7 @@ import { createLandGlobe } from './globe.js';
 import { mix, isHex } from './color.js';
 import { swapSide } from './motion.js';
 import { bottomSheet } from './sheet.js';
+import { sayFor, play } from './say.js';
 
 // Learn mode, the heart of the app. The home screen picks what to learn:
 // decks (any of the six continents, or Earth, the whole world, on its own:
@@ -441,6 +442,8 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   const nameEl = $('#card-name');
   const sub = $('#card-sub');
   const officialEl = $('#card-official');
+  const sayEl = $('#card-say');
+  const sayText = $('#card-say-text');
   const factsEl = $('#card-facts');
   const pips = $('#card-pips');
   const choicesEl = $('#card-choices');
@@ -633,6 +636,14 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
 
   // Once answered: the official name and the facts, as Explore shows them.
   function renderFacts(name) {
+    const say = sayFor(name);
+    sayEl.hidden = !say;
+    sayText.textContent = say?.shown ?? '';
+    for (const b of sayBtns) {
+      b.dataset.url = say?.url ?? '';
+      b.hidden = !say;
+      b.setAttribute('aria-label', `Say ${name}`);
+    }
     const official = info[name]?.official;
     officialEl.hidden = !official || official === name;
     officialEl.textContent = official ?? '';
@@ -640,6 +651,14 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
   }
   // The answer in one line (narrow screens): flag, name, capital.
   const answerStrip = $('#card-answer');
+  // How to say it: in the card under the name, and in the strip (narrow).
+  const sayBtns = [sayEl, answerStrip].map((e) => e.querySelector('.say-btn'));
+  for (const b of sayBtns)
+    b.addEventListener('click', (e) => {
+      play(b.dataset.url);
+      // Clicked, not keyed: space still means Next.
+      if (e.detail) nextBtn.focus({ preventScroll: true });
+    });
   function renderStrip(name) {
     const facts = info[name];
     const img = answerStrip.querySelector('img');
@@ -653,6 +672,7 @@ export function createLearn({ map, places, info, flagUrl, flagKey, flagsReady, f
     answerStrip.hidden = false;
   }
   function clearFacts() {
+    sayEl.hidden = true;
     officialEl.hidden = true;
     factsEl.replaceChildren();
   }

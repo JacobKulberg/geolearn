@@ -350,12 +350,18 @@
           <input id="card-input" type="text" placeholder="Type a country" spellcheck="false" autocapitalize="off" aria-label="Your answer" />
           <ul class="suggest" id="card-suggest" role="listbox"></ul>
         </form>
+        <p class="say" id="card-say" hidden>
+          <span id="card-say-text"></span>
+          <button type="button" class="say-btn" aria-label="Say it">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" /></svg>
+          </button>
+        </p>
         <p class="official" id="card-official" hidden></p>
         <dl class="facts" id="card-facts"></dl>
         <div class="card-actions">
           <!-- Narrow screens: the answer in one line, beside Next, so the card
                keeps its size once answered. -->
-          <div class="answer-strip" id="card-answer" hidden><img alt="" /><span><b></b><small></small></span></div>
+          <div class="answer-strip" id="card-answer" hidden><img alt="" /><span><b></b><small></small></span><button type="button" class="say-btn" aria-label="Say it" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" /><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" /></svg></button></div>
           <button type="button" class="link muted skip" id="card-skip">I don't know</button>
           <button type="button" class="link muted override" id="card-override" title="Count this answer as right">I was right</button>
           <button type="button" class="primary" id="card-next">Next <kbd>space</kbd></button>
